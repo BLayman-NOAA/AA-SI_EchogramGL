@@ -286,6 +286,16 @@ function row(
     edited();
   });
 
+  // One group, so a narrow row wraps the three together rather than leaving
+  // one stranded on a line of its own.
+  const buttons = window.document.createElement('span');
+  buttons.className = 'egl-layer-buttons';
+  buttons.append(
+    button('up', () => actions.move(-1)),
+    button('down', () => actions.move(1)),
+    button('remove', actions.remove),
+  );
+
   line.append(
     visible,
     source,
@@ -298,9 +308,7 @@ function row(
     blend,
     opacity,
     readout,
-    button('up', () => actions.move(-1)),
-    button('down', () => actions.move(1)),
-    button('remove', actions.remove),
+    buttons,
   );
   return line;
 }

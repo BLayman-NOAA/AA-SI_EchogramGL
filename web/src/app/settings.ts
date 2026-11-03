@@ -17,11 +17,16 @@
  */
 
 import { type PieceSetSpec, isPieceSet } from '../data/pieces';
-import type { LayerSpec } from './layers';
+import { type LayerSpec, positionalNodata } from './layers';
 import type { AspectMode } from './viewport';
 
-/** Bumped when a field changes meaning, not when one is added. */
-export const SETTINGS_VERSION = 1;
+/**
+ * Bumped when a field changes meaning, not when one is added.
+ *
+ * 2: a layer's `nodata` is there only where it was chosen. Version 1 wrote
+ * what every layer resolved to, the positional default included.
+ */
+export const SETTINGS_VERSION = 2;
 
 export interface ViewSettings {
   version: number;
@@ -148,12 +153,24 @@ export function parseSettings(text: string | unknown): ViewSettings {
 /**
  * Bring an older settings object up to date.
  *
- * Nothing to do yet, and the shape of it matters more than the content: a
- * version older than the current one is upgraded here or it is refused above.
- * There is no third path where it is applied as it stands.
+ * A version older than the current one is upgraded here or it is refused
+ * above. There is no third path where it is applied as it stands.
+ *
+ * From version 1, a layer's `nodata` that is its positional default is taken
+ * as that default rather than as a choice. Version 1 cannot tell the two
+ * apart, and taking it as chosen would have a bottom layer moved up go on
+ * painting over everything under it.
  */
 function upgrade(settings: ViewSettings): ViewSettings {
-  return { ...settings, version: SETTINGS_VERSION };
+  const layers =
+    settings.version < 2
+      ? settings.layers.map((layer, index) => {
+          if (layer.nodata !== positionalNodata(index)) return layer;
+          const { nodata: _, ...rest } = layer;
+          return rest;
+        })
+      : settings.layers;
+  return { ...settings, layers, version: SETTINGS_VERSION };
 }
 
 function sourceList(value: unknown): SourceSetting[] | undefined {

@@ -193,3 +193,154 @@ describe('what is under a point', () => {
     expect(source.probe(10, 7, 0)).toBeUndefined();
   });
 });
+
+/** One level of a pyramid in tiles of four pings, each ping time in seconds. */
+function levelOf(index: number, times: number[], channels = 1): LevelReader {
+  const samples = 4;
+  return {
+    index,
+    entry: { path: String(index), factors: { ping: 2 ** index, sample: 1 } },
+    valueName: 'Sv',
+    channels,
+    pings: times.length,
+    samples,
+    async readWindow(_channel, pings, columns): Promise<ChannelValues> {
+      const rows = pings[1] - pings[0];
+      const half = new Float16Array(rows * (columns[1] - columns[0])).fill(-50 - index);
+      return { data: new Uint16Array(half.buffer), pings: rows, samples: columns[1] - columns[0] };
+    },
+    async readChannel() {
+      return this.readWindow(0, [0, times.length], [0, samples]);
+    },
+    async readSidecar(name) {
+      return name === 'ping_time' ? Float64Array.from(times, (t) => t * 1e9) : undefined;
+    },
+    async geometry() {
+      return {
+        rangeStart: new Float64Array(times.length),
+        rangeStep: new Float64Array(times.length).fill(1),
+      };
+    },
+  };
+}
+
+/** Each level the mean time of pairs of the one below it. */
+function coarsened(times: number[]): number[] {
+  return Array.from({ length: times.length / 2 }, (_, i) => (times[2 * i] + times[2 * i + 1]) / 2);
+}
+
+type TestHost = Record<string, unknown> & {
+  clock: number;
+  context: { limits: { maxTextureDimension2D: number } };
+};
+
+/** A pyramid over these ping times, opened at level 0. */
+async function pyramid(levels: number[][], channels = 1, held = host(new Uploader())) {
+  const test = held as unknown as TestHost;
+  test.context.limits.maxTextureDimension2D = 4;
+  test.levelChoice = 0;
+  test.epoch = () => 0;
+  test.viewport = { x: [-1, 16], y: [0, 4], panel: { width: 800, height: 600 } };
+  const readers = levels.map((times, index) => levelOf(index, times, channels));
+  const store = {
+    multiscales: { ...multiscales, datasets: readers.map((reader) => reader.entry) },
+    levelCount: readers.length,
+    level: async (index: number) => readers[index],
+  } as unknown as EchogramStore;
+  let plane = 0;
+  const source = PyramidSource.fromStore(
+    'pyramid',
+    store,
+    new PriorityStore({ get: async () => undefined }),
+    false,
+    undefined,
+    (count) => (plane += count) - count,
+    held,
+  );
+  for (let index = 0; index < levels.length; index += 1) await source.ensureLevel(index);
+  await source.retarget(() => true);
+  return { source, held: test };
+}
+
+describe('what is under a point where a coarse level stands in', () => {
+  // Sixteen pings in tiles of four, and a level of eight over them. Pings 3
+  // and 4 are close, so the coarse cell before the first slot boundary
+  // reaches past it, and is fitted back to it where it is drawn.
+  const fineTimes = [0, 1, 2, 3, 3.1, 5, 6, 7, 8, 9, 10, 11, 11.2, 13, 14, 15];
+
+  async function standingIn() {
+    const uploader = new Uploader();
+    const { source, held } = await pyramid(
+      [fineTimes, coarsened(fineTimes)],
+      1,
+      host(uploader),
+    );
+    const layer = resolveLayers([{ channel: 0 }], {
+      color: { colormap: 'viridis' },
+      clim: [-80, -20],
+      opacity: 1,
+      filter: 'nearest',
+    })[0];
+    source.refresh([layer], [0]);
+    for (let i = 0; i < 3; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      uploader.drain();
+    }
+    // Only the coarse level left, which is pinned: every slot stands on it.
+    held.clock = 2;
+    for (const tile of source.spare(performance.now() + 60_000, 1)) tile.release();
+    return source;
+  }
+
+  it('names the coarse cell drawn there, as fitted to its slot', async () => {
+    const source = await standingIn();
+    const found = source.probe(3, 1.2, 0)!;
+    expect(found.level).toBe(1);
+    expect(found.ping).toBe(1);
+    // Ending where the slot's last fine ping does, short of its own 3.275.
+    expect(found.x).toEqual([1.5, (3 + 3.1) / 2]);
+  });
+
+  it('names the next coarse cell just past the slot boundary, which draws there', async () => {
+    const source = await standingIn();
+    const found = source.probe(3.2, 1.2, 0)!;
+    expect(found.level).toBe(1);
+    expect(found.ping).toBe(2);
+    // Reaching back to the boundary from its own left edge, 3.275.
+    expect(found.x).toEqual([(3 + 3.1) / 2, (4.05 + 6.5) / 2]);
+  });
+});
+
+describe('geometry across a level change', () => {
+  /** A pyramid of three levels over two channels, counting what it packs. */
+  async function packing(fine: number[]) {
+    const held = host(new Uploader());
+    const packed: [number, number][] = [];
+    (held as unknown as TestHost).layer = {
+      setGeometry: (plane: number, channel: number) => packed.push([plane, channel]),
+    };
+    const middle = coarsened(fine);
+    const { source, held: test } = await pyramid([fine, middle, coarsened(middle)], 2, held);
+    source.uploadGeometry([0, 1]);
+    const first = packed.length;
+    test.levelChoice = 1;
+    await source.retarget(() => true);
+    packed.length = 0;
+    source.uploadGeometry([0, 1]);
+    return { first, after: packed };
+  }
+
+  it('repacks nothing where clipping to the slots moves no cell', async () => {
+    const even = Array.from({ length: 16 }, (_, i) => i);
+    const { first, after } = await packing(even);
+    expect(first).toBe(6);
+    expect(after).toEqual([]);
+  });
+
+  it('repacks only the levels whose cells the new target clips differently', async () => {
+    const { after } = await packing([0, 1, 2, 3, 3.1, 5, 6, 7, 8, 9, 10, 11, 11.2, 13, 14, 15]);
+    // Level 1 is drawn whole now it is the target, and level 2 is clipped to
+    // its slots rather than to level 0's. Level 0 is unchanged.
+    expect(after.map(([plane]) => plane).sort()).toEqual([1, 1, 2, 2]);
+  });
+});

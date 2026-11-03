@@ -104,6 +104,28 @@ describe('refusing what cannot be applied', () => {
     expect(parseSettings(JSON.stringify(older)).version).toBe(SETTINGS_VERSION);
   });
 
+  it('reads a version 1 nodata that is the positional default as that default', () => {
+    // Version 1 wrote what every layer resolved to, so the bottom layer's
+    // paint would otherwise follow it up the stack as if chosen.
+    const older = {
+      ...settings,
+      version: 1,
+      layers: [
+        { id: 'a', channel: 0, nodata: 'paint' },
+        { id: 'b', channel: 1, nodata: 'transparent' },
+        { id: 'c', channel: 2, nodata: 'paint' },
+      ],
+    };
+    const found = parseSettings(JSON.stringify(older)).layers;
+    expect(found.map((layer) => layer.nodata)).toEqual([undefined, undefined, 'paint']);
+    expect(found[0]).not.toHaveProperty('nodata');
+  });
+
+  it('keeps a nodata a current version names, default or not', () => {
+    const current = { ...settings, layers: [{ id: 'a', channel: 0, nodata: 'paint' as const }] };
+    expect(parseSettings(JSON.stringify(current)).layers[0].nodata).toBe('paint');
+  });
+
   it('accepts an object as well as its text', () => {
     expect(parseSettings(structuredClone(settings)).xUnit).toBe('time');
   });

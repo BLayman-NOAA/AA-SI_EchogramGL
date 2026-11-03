@@ -115,6 +115,18 @@ export interface Layer {
   noise: NoiseMode;
 }
 
+/**
+ * On a resolved layer whose `nodata` was not asked for, the positional
+ * default it took.
+ *
+ * A symbol rather than a field, so no host sees it in a layer or in saved
+ * JSON, while a layer a host spreads back into a stack still carries it: the
+ * same value back is the default again, and a different one is a choice.
+ */
+const NODATA_DEFAULT = Symbol('nodata default');
+
+type Marked = { [NODATA_DEFAULT]?: NodataMode };
+
 export interface LayerDefaults {
   color: Color;
   clim: [number, number];
@@ -159,28 +171,53 @@ export function filterFor(layer: Layer): GPUFilterMode {
  * makes a mask conspicuous, so the bottom layer paints and everything above it
  * is transparent; deciding it from what is currently visible would mean
  * toggling one layer changed another layer's pipeline.
+ *
+ * A resolved layer given back as a spec keeps a default nodata a default, so
+ * a stack read back and reordered does not carry the bottom layer's paint up.
  */
 export function resolveLayers(
   specs: LayerSpec[],
   defaults: LayerDefaults,
 ): Layer[] {
-  return specs.map((spec, index) => ({
-    id: spec.id ?? `layer-${index}`,
-    source: spec.source,
-    channel: spec.channel,
-    // A transform naming no second channel is a plain value layer. Saying so
-    // here rather than at every use means nothing downstream has to guess.
-    against: spec.against,
-    transform: spec.against === undefined ? 'value' : 'difference',
-    color: spec.color ?? defaults.color,
-    clim: spec.clim ?? (spec.against === undefined ? defaults.clim : [...DIFFERENCE_CLIM]),
-    opacity: spec.opacity ?? defaults.opacity,
-    visible: spec.visible ?? true,
-    blend: spec.blend ?? 'over',
-    nodata: spec.nodata ?? (index === 0 ? 'paint' : 'transparent'),
-    filter: spec.filter ?? defaults.filter,
-    noise: spec.noise ?? 'hide',
-  }));
+  return specs.map((spec, index) => {
+    const chosen = spec.nodata !== undefined && spec.nodata !== (spec as Marked)[NODATA_DEFAULT];
+    const layer: Layer & Marked = {
+      id: spec.id ?? `layer-${index}`,
+      source: spec.source,
+      channel: spec.channel,
+      // A transform naming no second channel is a plain value layer. Saying so
+      // here rather than at every use means nothing downstream has to guess.
+      against: spec.against,
+      transform: spec.against === undefined ? 'value' : 'difference',
+      color: spec.color ?? defaults.color,
+      clim: spec.clim ?? (spec.against === undefined ? defaults.clim : [...DIFFERENCE_CLIM]),
+      opacity: spec.opacity ?? defaults.opacity,
+      visible: spec.visible ?? true,
+      blend: spec.blend ?? 'over',
+      nodata: chosen ? spec.nodata! : positionalNodata(index),
+      filter: spec.filter ?? defaults.filter,
+      noise: spec.noise ?? 'hide',
+    };
+    if (!chosen) layer[NODATA_DEFAULT] = layer.nodata;
+    return layer;
+  });
+}
+
+/** What `nodata` defaults to at a place in the stack. */
+export function positionalNodata(index: number): NodataMode {
+  return index === 0 ? 'paint' : 'transparent';
+}
+
+/**
+ * A resolved layer as a spec again, for a control or a saved setting.
+ *
+ * `nodata` is kept unless it was the positional default. A default carried
+ * back as if chosen would follow the layer when it moves, so a bottom layer
+ * moved up would go on painting over everything under it.
+ */
+export function layerSpec(layer: Layer): LayerSpec {
+  const { [NODATA_DEFAULT]: defaulted, nodata, ...spec } = layer as Layer & Marked;
+  return nodata === defaulted ? spec : { ...spec, nodata };
 }
 
 /**

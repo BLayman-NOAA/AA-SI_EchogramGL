@@ -10,6 +10,7 @@ import {
   filterFor,
   isCategorical,
   labelFloor,
+  layerSpec,
   pipelineConstants,
   pipelineKey,
   reorder,
@@ -218,6 +219,52 @@ describe('the stack', () => {
     const layers = ['a', 'b', 'c'];
     expect(reorder(layers, 1, 1)).toBe(layers);
     expect(reorder(layers, 5, 0)).toBe(layers);
+  });
+
+  it('does not carry the bottom layer\'s paint up with it', () => {
+    // The controls read the resolved stack back as rows. A positional default
+    // read back as a choice would follow the layer, and with add blending an
+    // upper layer painting nodata adds gray everywhere it has no data.
+    const before = stack({ id: 'a', channel: 0 }, { id: 'b', channel: 1 });
+    const rows = reorder(before.map(layerSpec), 0, 1);
+    expect(rows[1].nodata).toBeUndefined();
+    const after = stack(...rows);
+    expect(after.map((layer) => [layer.id, layer.nodata])).toEqual([
+      ['b', 'paint'],
+      ['a', 'transparent'],
+    ]);
+  });
+
+  it('keeps a nodata mode that was asked for when the layer moves', () => {
+    const before = stack({ id: 'a', channel: 0, nodata: 'paint' }, { id: 'b', channel: 1 });
+    const after = stack(...reorder(before.map(layerSpec), 0, 1));
+    expect(after.map((layer) => layer.nodata)).toEqual(['paint', 'paint']);
+  });
+
+  it('keeps a default a default in a resolved stack a host spreads back', () => {
+    const before = stack({ id: 'a', channel: 0 }, { id: 'b', channel: 1, nodata: 'paint' });
+    const after = stack(...reorder(before.map((layer) => ({ ...layer })), 0, 1));
+    expect(after.map((layer) => [layer.id, layer.nodata])).toEqual([
+      ['b', 'paint'],
+      ['a', 'transparent'],
+    ]);
+  });
+
+  it('shows a host no mark of which nodata was chosen', () => {
+    const [layer] = stack({ id: 'a', channel: 0 });
+    expect(Object.keys(layer).filter((key) => key.startsWith('nodata'))).toEqual(['nodata']);
+    expect(Object.keys(JSON.parse(JSON.stringify(layer)))).not.toContain('nodataSet');
+    expect(layerSpec(layer)).not.toHaveProperty('nodata');
+    expect(Object.getOwnPropertySymbols(layerSpec(layer))).toEqual([]);
+  });
+
+  it('takes a nodata a host changed, or wrote itself, as chosen', () => {
+    const [bottom] = stack({ id: 'a', channel: 0 });
+    const changed = { ...bottom, nodata: 'transparent' as const };
+    expect(layerSpec(changed).nodata).toBe('transparent');
+    expect(stack(changed)[0].nodata).toBe('transparent');
+    const written: Layer = { ...JSON.parse(JSON.stringify(bottom)) };
+    expect(layerSpec(written).nodata).toBe('paint');
   });
 });
 

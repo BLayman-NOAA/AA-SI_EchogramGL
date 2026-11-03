@@ -35,6 +35,7 @@ import { writeValues } from '../device/textures';
 import type { AxisContext, XUnit, YUnit } from '../geometry/axes';
 import {
   type Extent,
+  type TimeLimits,
   type VerticalGeometry,
   type XAxisValues,
   type XSource,
@@ -44,9 +45,11 @@ import {
   verticalFor,
 } from '../geometry/coords';
 import {
+  type CellEdges,
   type SlotDraw,
   SUBSTITUTION_CAP,
   chooseLevel,
+  clipToSlots,
   resolveSlot,
   sourcePings,
   wantedFactor,
@@ -135,8 +138,13 @@ export interface LevelState {
   axis: XAxisValues;
   /** Median cell width, cached because choosing a level asks for it per frame. */
   spacing: number;
-  /** Units each channel's geometry buffer was packed in, if it is packed. */
-  packed: Map<number, { x: XUnit; y: YUnit }>;
+  /**
+   * Units each channel's geometry buffer was packed in, if it is packed, and
+   * the cell edges it was packed from.
+   */
+  packed: Map<number, { x: XUnit; y: YUnit; edges: CellEdges }>;
+  /** The edges fitted to a target's slots, for the target they were fitted to. */
+  clipped?: { target: LevelState; edges: CellEdges };
   grid: TileGrid;
   tiles: Tile[];
   boxes: Map<string, TileBox>;
@@ -286,7 +294,7 @@ function pingsWithin(axis: XAxisValues, x: Extent): number {
  * The ping whose cell holds an x value, or undefined in a gap between cells.
  * The edges rise with the index, so the search halves.
  */
-export function pingAt(axis: XAxisValues, x: number): number | undefined {
+export function pingAt(axis: CellEdges, x: number): number | undefined {
   let low = 0;
   let high = axis.left.length - 1;
   while (low <= high) {
@@ -443,6 +451,8 @@ export class PyramidSource implements ViewSource {
      * would make every piece ever opened exempt from eviction.
      */
     private pins = true,
+    /** Seams with the datasets beside this one, where it is a piece of a set. */
+    private limits?: TimeLimits,
   ) {
     this.coarsest = store.levelCount - 1;
     this.target = this.coarsest;
@@ -508,6 +518,7 @@ export class PyramidSource implements ViewSource {
     allocate: (count: number) => number,
     host: SourceHost,
     pins = true,
+    limits?: TimeLimits,
   ): PyramidSource {
     const planeBase = allocate(store.levelCount);
     return new PyramidSource(
@@ -519,6 +530,7 @@ export class PyramidSource implements ViewSource {
       summaries,
       host,
       pins,
+      limits,
     );
   }
 
@@ -660,6 +672,7 @@ export class PyramidSource implements ViewSource {
       xDistance,
       factor,
       epoch: this.host.epoch(pingTime[0]),
+      limits: this.limits,
     };
     const axis = buildXAxis(this.host.xUnit, source);
     const grid = planTiles(shape, {
@@ -815,6 +828,7 @@ export class PyramidSource implements ViewSource {
       state.axis = buildXAxis(this.host.xUnit, state.source);
       state.spacing = medianSpacing(state.axis.centre);
       state.packed.clear();
+      state.clipped = undefined;
       this.placeTiles(state);
     }
   }
@@ -834,35 +848,60 @@ export class PyramidSource implements ViewSource {
     );
   }
 
-  private geometryFor(state: LevelState, channel: number): Float32Array<ArrayBuffer> {
+  private geometryFor(
+    state: LevelState,
+    channel: number,
+    edges: CellEdges,
+  ): Float32Array<ArrayBuffer> {
     const geometry = state.verticals.get(channel) ?? state.vertical;
     const vertical = verticalFor(this.host.yUnit, geometry);
-    return packGeometry(
-      state.axis.left,
-      state.axis.right,
-      vertical.rangeStart,
-      vertical.rangeStep,
-    );
+    return packGeometry(edges.left, edges.right, vertical.rangeStart, vertical.rangeStep);
+  }
+
+  /**
+   * A level's cell edges as they are drawn.
+   *
+   * Only a level coarser than the target stands in for it, and its cells are
+   * fitted to the target's slots so it covers a slot exactly, neither drawing
+   * over a neighbouring tile nor stopping short of it. Fitted once for each
+   * target, whatever the channel, and the level's own axis wherever fitting
+   * moves nothing, so a buffer packed from it is not packed again.
+   */
+  private edgesFor(state: LevelState): CellEdges {
+    const target = this.state;
+    if (!target || state.index <= target.index) return state.axis;
+    if (state.clipped?.target !== target) {
+      const edges = clipToSlots(
+        state.axis,
+        target.axis,
+        state.factor / target.factor,
+        target.grid.tilePings,
+      );
+      state.clipped = { target, edges };
+    }
+    return state.clipped.edges;
   }
 
   /**
    * Pack and upload the geometry of any level not already holding it.
    *
    * The one place that writes a geometry buffer, and it skips a level whose
-   * buffer already describes the units in force. A level holds four floats per
-   * ping, so repacking every level on every call would put a megabyte of work
-   * behind a colour limit change.
+   * buffer already describes the units and edges in force. A level holds four
+   * floats per ping, so repacking every level on every call would put a
+   * megabyte of work behind a colour limit change.
    */
   uploadGeometry(channels: number[]) {
     const layer = this.host.layer;
     if (!layer) return;
-    const units = { x: this.host.xUnit, y: this.host.yUnit };
+    const x = this.host.xUnit;
+    const y = this.host.yUnit;
     for (const state of this.states.values()) {
+      const edges = this.edgesFor(state);
       for (const channel of channels) {
         const packed = state.packed.get(channel);
-        if (packed?.x === units.x && packed.y === units.y) continue;
-        layer.setGeometry(this.plane(state.index), channel, this.geometryFor(state, channel));
-        state.packed.set(channel, { ...units });
+        if (packed?.x === x && packed.y === y && packed.edges === edges) continue;
+        layer.setGeometry(this.plane(state.index), channel, this.geometryFor(state, channel, edges));
+        state.packed.set(channel, { x, y, edges });
       }
     }
   }
@@ -1327,8 +1366,10 @@ export class PyramidSource implements ViewSource {
    *
    * The level is the one a slot there draws from: the target where its tile
    * is resident, otherwise the finest coarser level that is, which is what
-   * `resolveSlot` chooses. The value is read from the decoded tile in the
-   * cache, so nothing is fetched and nothing is read back from the GPU.
+   * `resolveSlot` chooses. Its cell is found from the edges it is drawn with,
+   * fitted to the slots where it stands in, so the cell named is the one drawn
+   * there. The value is read from the decoded tile in the cache, so nothing is
+   * fetched and nothing is read back from the GPU.
    */
   probe(x: number, y: number, channel: number): CellProbe | undefined {
     const target = this.state;
@@ -1336,7 +1377,8 @@ export class PyramidSource implements ViewSource {
     for (let index = target.index; index <= this.coarsest; index += 1) {
       const state = this.states.get(index);
       if (!state) continue;
-      const ping = pingAt(state.axis, x);
+      const edges = this.edgesFor(state);
+      const ping = pingAt(edges, x);
       if (ping === undefined) continue;
       const geometry = verticalFor(
         this.host.yUnit,
@@ -1368,7 +1410,7 @@ export class PyramidSource implements ViewSource {
         factor: state.factor,
         ping,
         sample,
-        x: [state.axis.left[ping], state.axis.right[ping]],
+        x: [edges.left[ping], edges.right[ping]],
         y: [start + (sample - 0.5) * step, start + (sample + 0.5) * step],
         value,
         texel: {

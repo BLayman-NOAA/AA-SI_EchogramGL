@@ -22,7 +22,7 @@ import {
   EchogramView,
 } from '../app/EchogramView';
 import { channelOptions } from '../app/channels';
-import type { Layer } from '../app/layers';
+import { type Layer, layerSpec } from '../app/layers';
 import type { ViewSettings } from '../app/settings';
 import { PIXELS_PER_PING } from '../geometry/levels';
 import { colormapNames } from '../render/colormaps';
@@ -392,7 +392,7 @@ export class EchogramPanel {
    * value from a box it did not read.
    */
   private async apply(hold?: 'x' | 'y', extra: { fit?: boolean } = {}) {
-    if (!this.view.info) return;
+    if (!this.view.sourceIds.length) return;
     const { xUnit, yUnit } = this.axes.read();
     await this.guard(() =>
       this.view.setOptions({
@@ -413,7 +413,7 @@ export class EchogramPanel {
 
   /** Set the layer rows from the stack the view settled on. */
   private syncLayers() {
-    this.layers.set(this.view.info?.layers.map((layer) => ({ ...layer })) ?? []);
+    this.layers.set(this.view.layers.map(layerSpec));
     this.describe();
   }
 
@@ -421,7 +421,7 @@ export class EchogramPanel {
   private describe() {
     const info = this.view.info;
     if (!info) {
-      this.showReadout(undefined);
+      if (!this.readoutHeld) this.showReadout(undefined);
       return;
     }
     fillLevels(this.level, info);
@@ -476,12 +476,7 @@ export class EchogramPanel {
       if (found.cell) box.append(text(found.cell, 'egl-dim'));
       return;
     }
-    const info = this.view?.info;
-    const warnings = [
-      ...(info?.notes ?? []),
-      ...(info?.problems ?? []).map((problem) => `${problem.layer}: ${problem.message}`),
-    ];
-    for (const warning of warnings) {
+    for (const warning of this.view?.warnings ?? []) {
       const line = node('div', 'egl-warn');
       line.textContent = warning;
       box.append(line);

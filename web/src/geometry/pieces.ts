@@ -14,7 +14,7 @@
  * that makes a wide window of Sv slow long before it runs out of memory.
  */
 
-import type { Extent } from './coords';
+import type { Extent, TimeLimits } from './coords';
 
 export interface PieceExtent {
   /** Where the piece sits on the x axis. */
@@ -138,4 +138,37 @@ export function openingExtent(pieces: PieceExtent[], budget: PieceBudget): Exten
     Math.min(...chosen.map((piece) => piece.x[0])),
     Math.max(...chosen.map((piece) => piece.x[1])),
   ];
+}
+
+/**
+ * Where each piece stops drawing and the next begins, in nanoseconds.
+ *
+ * Pieces in order of their first ping. Each seam is the midpoint between the
+ * last ping reached so far and the next piece's first, and both the piece
+ * reaching furthest and the next one clip their cells to it, so the edge cells
+ * never overlap. Where two pieces overlap in time the midpoint falls inside
+ * both and each draws only its own side of it, which hides the overlapping
+ * pings of each rather than drawing them twice. Seams never move backwards. A
+ * piece ending within the reach of those before it draws nothing, and the
+ * piece around it keeps drawing up to the next seam.
+ */
+export function seamLimits(spans: { start: number; end: number }[]): TimeLimits[] {
+  const limits: TimeLimits[] = spans.map(() => ({}));
+  let floor = -Infinity;
+  let reach = spans.length ? spans[0].end : -Infinity;
+  let holder = 0;
+  for (let i = 1; i < spans.length; i += 1) {
+    const seam = Math.max((reach + spans[i].start) / 2, floor);
+    if (spans[i].end <= reach) {
+      limits[i].start = seam;
+      limits[i].end = seam;
+      continue;
+    }
+    floor = seam;
+    limits[holder].end = seam;
+    limits[i].start = seam;
+    reach = spans[i].end;
+    holder = i;
+  }
+  return limits;
 }

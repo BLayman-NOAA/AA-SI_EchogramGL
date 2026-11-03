@@ -115,6 +115,20 @@ export interface XSource {
    * same instant in two of them would land at two different x values.
    */
   epoch?: number;
+  /**
+   * Where the datasets either side of this one begin to draw, in nanoseconds.
+   *
+   * A dataset laid beside others in time stops its cells there, so the edge
+   * cell that mirrors its neighbour's spacing never draws over the next
+   * dataset's first cell. Only a time axis has them.
+   */
+  limits?: TimeLimits;
+}
+
+/** Times a dataset's cells may not draw past, nanoseconds since 1970. */
+export interface TimeLimits {
+  start?: number;
+  end?: number;
 }
 
 /**
@@ -128,7 +142,36 @@ export interface XSource {
 export function buildXAxis(unit: XUnit, source: XSource): XAxisValues {
   const centre = xValues(unit, source);
   const { left, right } = cellEdges(centre, gapReference(unit, source));
+  const limits = source.limits;
+  if (limits && (unit === 'datetime' || unit === 'seconds')) {
+    const epoch = epochOf(source);
+    const low = limits.start === undefined ? -Infinity : (limits.start - epoch) / 1e9;
+    const high = limits.end === undefined ? Infinity : (limits.end - epoch) / 1e9;
+    clipEdges(left, right, low, high);
+  }
   return { unit, centre, left, right };
+}
+
+/**
+ * Keep every cell inside `[low, high]`, in place.
+ *
+ * A cell entirely outside is left with no width at the limit, so it draws
+ * nothing rather than drawing somewhere it does not belong.
+ */
+export function clipEdges(
+  left: Float64Array,
+  right: Float64Array,
+  low: number,
+  high: number,
+) {
+  for (let i = 0; i < left.length; i += 1) {
+    left[i] = Math.min(Math.max(left[i], low), high);
+    right[i] = Math.max(Math.min(right[i], high), low);
+  }
+}
+
+function epochOf(source: XSource): number {
+  return source.epoch ?? source.pingTime[0];
 }
 
 /**
@@ -158,7 +201,7 @@ function xValues(unit: XUnit, source: XSource): Float64Array {
     }
     return source.xDistance;
   }
-  const epoch = source.epoch ?? source.pingTime[0];
+  const epoch = epochOf(source);
   return Float64Array.from(source.pingTime, (t) => (t - epoch) / 1e9);
 }
 

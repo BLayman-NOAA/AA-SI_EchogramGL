@@ -110,7 +110,8 @@ const CSS = `
   width: 7em;
 }
 .egl-panel .egl-slider {
-  min-width: 30em;
+  flex: 1 1 12em;
+  min-width: 8em;
 }
 .egl-panel .egl-slider input[type='range'] {
   width: 100%;
@@ -131,17 +132,29 @@ const CSS = `
 }
 .egl-panel .layer {
   display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
   gap: 6px;
   align-items: center;
 }
 .egl-panel .layer input[type='range'] {
-  width: 9em;
+  flex: 1 1 6em;
+  min-width: 4em;
   padding: 0;
+}
+.egl-panel .layer .egl-layer-buttons {
+  flex: none;
+  display: flex;
+  gap: 6px;
+}
+.egl-panel [hidden] {
+  display: none !important;
 }
 .egl-panel .layer input.clim {
   width: 4.5em;
 }
 .egl-panel .opacityValue {
+  flex: none;
   width: 3em;
   color: ${token('muted')};
   font-variant-numeric: tabular-nums;

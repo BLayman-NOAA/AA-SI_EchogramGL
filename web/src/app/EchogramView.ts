@@ -77,6 +77,7 @@ import {
   channelsUsed,
   colorMode,
   drawn,
+  layerSpec,
   resolveLayers,
 } from './layers';
 import { perFrame } from './schedule';
@@ -85,6 +86,7 @@ import {
   type ViewSettings,
   SETTINGS_VERSION,
   copySettings,
+  parseSettings,
 } from './settings';
 import type { Multiscales } from '../data/contract';
 import { type PieceSetSpec, isPieceSet } from '../data/pieces';
@@ -92,6 +94,7 @@ import { PieceSource } from './PieceSource';
 import {
   type CellProbe,
   type LevelChoice,
+  type LevelState,
   type SourceHost,
   type Spare,
   type ViewSource,
@@ -241,7 +244,11 @@ export interface ViewInfo {
   channelNames?: string[];
   /** Nominal frequency per channel in hertz, which names a layer best. */
   channelFrequencies?: number[];
-  /** The stack as resolved, which is what the legend and controls describe. */
+  /**
+   * The stack as resolved, which is what the legend and controls describe.
+   * Handed back to setOptions, a layer whose nodata was the positional
+   * default keeps it a default.
+   */
   layers: Layer[];
   /** Layers left out because their two channels cannot be differenced. */
   problems: { layer: string; message: string }[];
@@ -792,7 +799,9 @@ export class EchogramView {
         this.settings = { ...this.settings, layers: [] };
         this.render();
       } else {
-        const layers = this.settings.layers.filter((layer) => layer.source !== id);
+        const layers = this.settings.layers
+          .filter((layer) => layer.source !== id)
+          .map(layerSpec);
         await this.setOptions({ layers }).catch(() => undefined);
       }
       throw error;
@@ -871,7 +880,9 @@ export class EchogramView {
     if (!source) return;
     source.destroy();
     this.sources.delete(id);
-    const layers = this.settings.layers.filter((layer) => layer.source !== id);
+    const layers = this.settings.layers
+      .filter((layer) => layer.source !== id)
+      .map(layerSpec);
     if (!this.sources.size) {
       this.clearSources();
       this.settings = { ...this.settings, layers: [] };
@@ -1058,7 +1069,7 @@ export class EchogramView {
       return this.placeLayers(resolveLayers(options.layers, this.layerDefaults(next)));
     }
     const base: LayerSpec[] = previous.layers.length
-      ? previous.layers.map((layer) => ({ ...layer }))
+      ? previous.layers.map(layerSpec)
       : [{ channel: next.channel }];
     const touched =
       options.channel !== undefined ||
@@ -1204,7 +1215,7 @@ export class EchogramView {
     if (!limits.size) return undefined;
 
     const layers = this.settings.layers.map((layer) => ({
-      ...layer,
+      ...layerSpec(layer),
       clim: limits.get(key(layer.source, layer.channel)) ?? layer.clim,
     }));
     await this.setOptions({ layers });
@@ -1264,7 +1275,7 @@ export class EchogramView {
       version: SETTINGS_VERSION,
       store: primary.href,
       sources: plain ? undefined : sources,
-      layers: settings.layers,
+      layers: settings.layers.map(layerSpec),
       level: settings.level,
       pixelsPerPing: settings.pixelsPerPing,
       colormap: settings.colormap,
@@ -1283,8 +1294,12 @@ export class EchogramView {
   /**
    * Adopt a configuration, opening its stores first where they are not the ones
    * already open.
+   *
+   * Read through `parseSettings` first, as saved text would be, so one an
+   * older build wrote is upgraded and one a newer build wrote is refused.
    */
-  async applySettings(settings: ViewSettings) {
+  async applySettings(given: ViewSettings) {
+    const settings = parseSettings(given);
     const named = settings.store ? [{ id: MAIN_SOURCE, store: settings.store }] : [];
     const wanted = settings.sources ?? named;
     // A step is the same source while it names the same datasets.
@@ -1332,10 +1347,25 @@ export class EchogramView {
     });
   }
 
+  /**
+   * The source the single store fields of info describe, and the level they
+   * are read from: the base at the level it draws, or at any level it holds.
+   * A base with nothing loaded at all, as while it reopens after a device
+   * loss, gives way to the first source that has, so one source with nothing
+   * to answer from does not leave the whole view without an answer.
+   */
+  private get described(): { source: ViewSource; state: LevelState } | undefined {
+    for (const source of [this.base, ...this.sources.values()]) {
+      const state = source?.state ?? source?.someState;
+      if (source && state) return { source, state };
+    }
+    return undefined;
+  }
+
   get info(): ViewInfo | undefined {
-    const base = this.base;
-    const state = base?.state;
-    if (!base || !state || !this.viewport) return undefined;
+    const described = this.described;
+    if (!described || !this.viewport) return undefined;
+    const { source: base, state } = described;
     const { settings } = this;
     const multiscales = base.multiscales;
     const contexts = this.contexts;
@@ -1409,6 +1439,23 @@ export class EchogramView {
       }),
       notes: this.notes(),
     };
+  }
+
+  /** The stack as resolved, as info gives it, there or not. */
+  get layers(): Layer[] {
+    return this.settings.layers;
+  }
+
+  /**
+   * The notes, then each layer left out and why, for a host to show with
+   * nothing under the pointer. There whether or not info is, since a source
+   * that could not open anything is what most needs saying.
+   */
+  get warnings(): string[] {
+    return [
+      ...this.notes(),
+      ...[...this.problems].map(([layer, problem]) => `${layer}: ${problem.message}`),
+    ];
   }
 
   /** What a host should say about the sources, together and one by one. */

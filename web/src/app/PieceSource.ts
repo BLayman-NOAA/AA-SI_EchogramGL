@@ -25,8 +25,18 @@ import {
 } from '../data/pieces';
 import { PriorityStore } from '../data/store';
 import type { AxisContext } from '../geometry/axes';
-import { type Extent, type XAxisValues, cellEdges } from '../geometry/coords';
-import { type PieceExtent, choosePieces, openingExtent } from '../geometry/pieces';
+import {
+  type Extent,
+  type TimeLimits,
+  type XAxisValues,
+  cellEdges,
+} from '../geometry/coords';
+import {
+  type PieceExtent,
+  choosePieces,
+  openingExtent,
+  seamLimits,
+} from '../geometry/pieces';
 import type { LayerStack } from '../render/drawLayer';
 import type { AlignmentProblem } from './alignment';
 import type { Layer } from './layers';
@@ -71,6 +81,8 @@ interface Piece {
    * since the origin is the view's and is only settled once it opens.
    */
   x: Extent;
+  /** Seams with the pieces either side, which its cells stop at. */
+  limits: TimeLimits;
   source?: PyramidSource;
   opening?: Promise<void>;
   failed?: boolean;
@@ -85,6 +97,12 @@ export class PieceSource implements ViewSource {
   private pieces: Piece[];
   /** Chosen for the view, nearest the centre first. */
   private active: Piece[] = [];
+  /**
+   * The piece `prepare` opened, which is never closed, as a pyramid never lets
+   * go of its coarsest level. With no piece in view it is what says what the
+   * source holds and how deep it goes.
+   */
+  private anchor?: Piece;
   private deferred = 0;
   private header?: Header;
   private prepared?: AxisContext;
@@ -108,9 +126,13 @@ export class PieceSource implements ViewSource {
   ) {
     const instances = spec.pieces;
     if (!instances.length) throw new Error(`${spec.name} has no dataset to draw`);
-    this.pieces = instances
-      .map((instance) => ({ instance, x: [0, 0] as Extent }))
-      .sort((a, b) => a.instance.start - b.instance.start);
+    const sorted = [...instances].sort((a, b) => a.start - b.start);
+    const limits = seamLimits(sorted);
+    this.pieces = sorted.map((instance, index) => ({
+      instance,
+      x: [0, 0] as Extent,
+      limits: limits[index],
+    }));
   }
 
   /**
@@ -159,7 +181,10 @@ export class PieceSource implements ViewSource {
     return this.header?.channels ?? this.pieces[0].instance.channels;
   }
 
-  /** The open piece nearest the centre, which single store questions use. */
+  /**
+   * The open piece nearest the centre, which single store questions use, or
+   * any open piece where none in view is, which the anchor makes sure of.
+   */
   private get nearest(): PyramidSource | undefined {
     const open = this.active.find((piece) => piece.source)?.source;
     return open ?? this.pieces.find((piece) => piece.source)?.source;
@@ -186,6 +211,7 @@ export class PieceSource implements ViewSource {
       );
       await this.open(piece);
       if (!piece.source) throw new Error(`could not open ${piece.instance.store}`);
+      this.anchor = piece;
     }
     const header = this.header!;
     this.prepared = {
@@ -340,6 +366,7 @@ export class PieceSource implements ViewSource {
         this.allocate,
         this.host,
         false,
+        piece.limits,
       );
       await source.ensureLevel(0);
       if (this.destroyed) {
@@ -405,14 +432,17 @@ export class PieceSource implements ViewSource {
     return spare;
   }
 
-  /** Close pieces the view does not choose once eviction has emptied them. */
+  /**
+   * Close pieces the view does not choose once eviction has emptied them, all
+   * but the anchor.
+   */
   prune() {
     const chosen = new Set(this.active);
     for (const piece of this.pieces) {
       const source = piece.source;
       if (!source) continue;
       source.prune();
-      if (chosen.has(piece) || source.status.resident) continue;
+      if (piece === this.anchor || chosen.has(piece) || source.status.resident) continue;
       source.destroy();
       piece.source = undefined;
     }
@@ -466,12 +496,17 @@ export class PieceSource implements ViewSource {
     this.nearest?.alignmentProblems(layers, problems);
   }
 
-  /** The cell under a point, from the open piece whose span holds it. */
+  /**
+   * The cell under a point, from the open piece drawing there. Asked of each
+   * open piece rather than of the one whose span holds the point, since the
+   * cells of two pieces meet at a seam rather than at either one's last ping.
+   */
   probe(x: number, y: number, channel: number) {
-    const piece = this.pieces.find(
-      (candidate) => candidate.source && x >= candidate.x[0] && x <= candidate.x[1],
-    );
-    return piece?.source?.probe(x, y, channel);
+    for (const piece of this.active) {
+      const found = piece.source?.probe(x, y, channel);
+      if (found) return found;
+    }
+    return undefined;
   }
 
   /** Statistics from the piece nearest the centre. */

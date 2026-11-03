@@ -150,3 +150,55 @@ export function resolveSlot(
   }
   return undefined;
 }
+
+/** Cell edges along the ping axis, one pair per ping. */
+export interface CellEdges {
+  left: Float64Array;
+  right: Float64Array;
+}
+
+/**
+ * A coarser level's cell edges, fitted to the slots of the target.
+ *
+ * A coarse tile standing in for a slot draws a run of its own cells, placed
+ * from its own axis, and where the spacing is uneven the outer cells of the
+ * run end at a midpoint of coarse pings rather than at the slot boundary. One
+ * past the boundary draws into the next slot, where the target's own tile may
+ * be drawing, and with an additive blend that strip is drawn twice. One short
+ * of it leaves a strip nothing draws. Each run's outer edges are set to the
+ * target's cell edges at the boundary, so a stand in covers its slot exactly
+ * as the target would, and two runs of the same level meet there.
+ *
+ * The coarse cells either side of a boundary merge the target pings either
+ * side of it, so the boundary is also the truer edge between them.
+ *
+ * `ratio` is the coarse factor over the target's. A level that cannot stand
+ * in for the target, by the rule `resolveSlot` applies, and one whose cells
+ * already meet every boundary, come back as `coarse` itself.
+ */
+export function clipToSlots(
+  coarse: CellEdges,
+  target: CellEdges,
+  ratio: number,
+  tilePings: number,
+): CellEdges {
+  if (!Number.isInteger(ratio) || ratio < 1 || tilePings % ratio !== 0) return coarse;
+  const left = Float64Array.from(coarse.left);
+  const right = Float64Array.from(coarse.right);
+  let moved = false;
+  const run = tilePings / ratio;
+  for (let first = run; first < left.length; first += run) {
+    const boundary = first * ratio;
+    if (boundary >= target.left.length) break;
+    const last = first - 1;
+    const end = target.right[boundary - 1];
+    const start = target.left[boundary];
+    if (end === right[last] && start === left[first]) continue;
+    moved = true;
+    right[last] = end;
+    left[last] = Math.min(left[last], end);
+    left[first] = start;
+    right[first] = Math.max(right[first], start);
+  }
+  return moved ? { left, right } : coarse;
+}
