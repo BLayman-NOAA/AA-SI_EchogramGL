@@ -13,7 +13,7 @@ from dataclasses import dataclass
 import numpy as np
 import zarr
 
-from . import contract, geometry, summaries
+from . import contract, describe, geometry, summaries
 
 logger = logging.getLogger(__name__)
 
@@ -192,7 +192,9 @@ def build_levels(ds, value=None, ping_dim="ping_time", range_var=None, levels=1,
     return Pyramid(
         value_var=value_var,
         levels=built,
-        spec=_multiscales(value_var, meta, datasets, aggregation),
+        spec=_multiscales(
+            value_var, meta, datasets, aggregation, describe.bin_label(ds, value_var)
+        ),
         summaries=all_summaries,
     )
 
@@ -346,7 +348,7 @@ def _write_level(root, name, value_var, values, arrays, chunks):
         sidecar[:] = data
 
 
-def _multiscales(value_var, meta, datasets, aggregation):
+def _multiscales(value_var, meta, datasets, aggregation, bin_label):
     """Assemble the multiscales block."""
     axes = [
         {"name": "ping", "type": "time"},
@@ -372,6 +374,7 @@ def _multiscales(value_var, meta, datasets, aggregation):
         "nodata": contract.NODATA,
         "nodataThreshold": contract.NODATA_THRESHOLD,
         "dataType": "MVBS" if meta["gridded"] else "Sv",
+        "binLabel": bin_label,
         "channelDim": channel_dim,
         "verticalRef": meta["vertical_ref"],
         "rangeVar": meta["range_var"],

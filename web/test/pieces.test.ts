@@ -118,6 +118,8 @@ describe('a described dataset', () => {
     expect(multiscales.channelDim).toBeNull();
     expect(multiscales.datasets).toHaveLength(1);
     expect(multiscales.name).toBe('labels');
+    expect(multiscales.binLabel).toBeUndefined();
+    expect(multiscalesOf({ ...header, binLabel: 'start' }).binLabel).toBe('start');
   });
 });
 

@@ -18,8 +18,9 @@ It also finds what a recipe step left in a cache. `/api/resolve` names a step,
 by a recipe and its id or by cache roots and its id, and answers with what the
 step wrote and where it sits in time. `/api/open` answers the same for a store
 or dataset named by its path. Each dataset it names is mounted under a
-stable id, served under `/mount/<id>/`, and described under
-`/api/describe/<id>`. The browser cannot list a bucket, so this is the part
+stable id, served under `/mount/<id>/`, described under
+`/api/describe/<id>`, and a line drawn over it is read from
+`/api/line/<id>/<var>`. The browser cannot list a bucket, so this is the part
 that has to live on the server.
 
 The same routes are offered to a FastAPI host by `server.build_router`, over
@@ -38,7 +39,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import numpy as np
 
-from . import catalog, describe, tiles
+from . import catalog, describe, geometry, tiles
 
 STORE_PREFIX = "/store/"
 MOUNT_PREFIX = "/mount/"
@@ -173,6 +174,10 @@ def make_handler(store_root=None, app_root=None, mounts=None):
                     payload = resolve_request(query, mounts)
                 elif request == f"{API_PREFIX}open":
                     payload = open_request(query, mounts)
+                elif request.startswith(f"{API_PREFIX}line/"):
+                    named = request[len(f"{API_PREFIX}line/"):]
+                    mount, _, var = named.partition("/")
+                    payload = mounts.line(mount, var)
                 elif request.startswith(f"{API_PREFIX}describe/"):
                     payload = mounts.describe(request.rsplit("/", 1)[-1])
                 else:
@@ -381,6 +386,29 @@ class Mounts:
             lambda: describe.describe(url, options, var),
             stamp,
         )
+
+    def line(self, mount, var):
+        """A line variable of a mounted dataset, cached as describe is.
+
+        Raises:
+            UnknownMount: For a mount this server has not handed out (410).
+            LookupError: For a variable the dataset lacks (404).
+            catalog.CatalogError: For one that is not a line (400).
+        """
+        if mount not in self.found:
+            raise UnknownMount(GONE)
+        if not var:
+            raise LookupError("name a variable")
+        url, options, _, stamp, _ = self.found[mount]
+
+        def compute():
+            ds = describe.open_dataset(url, options)
+            try:
+                return describe.line_data(ds, var)
+            except geometry.GeometryError as error:
+                raise catalog.CatalogError(str(error)) from error
+
+        return catalog.cached("line", f"{url}#{var}", compute, stamp)
 
     def allow(self, roots):
         """Add cache roots a request may read under.

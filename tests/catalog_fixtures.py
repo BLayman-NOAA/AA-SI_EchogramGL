@@ -9,9 +9,10 @@ import json
 import shutil
 import time
 
+import numpy as np
 import pytest
 import zarr
-from recipe_ops import FILES, file_mvbs
+from recipe_ops import FILES, PINGS, file_mvbs
 
 from aa_si_echogram_gl import catalog, fixtures, ops
 
@@ -110,3 +111,27 @@ def cache(template, tmp_path):
     return root
 
 
+def with_lines(url):
+    """MVBS with two depth lines along ping_time, as add_line_overlay writes them.
+
+    One is referenced to the surface and has a gap, the other to the transducer.
+    """
+    ds = file_mvbs(url)
+    values = 10 + 0.5 * np.arange(PINGS)
+    values[3] = np.nan
+    ds["line_a"] = ("ping_time", values)
+    ds["line_a"].attrs.update(
+        long_name="line a", units="m", vertical_reference="surface"
+    )
+    ds["line_b"] = ("ping_time", values + 2)
+    ds["line_b"].attrs.update(units="m", vertical_reference="transducer")
+    return ds
+
+
+@pytest.fixture
+def lined(cache):
+    """A step `lines` whose dataset carries lines beside its MVBS."""
+    path = write_entry(cache, "lines", key("l"), "ds", "zarr",
+                       NEW, "2026-02-01T00:00:00")
+    write_zarr(with_lines(FILES[0]), path, mode="w", consolidated=True)
+    return cache, path

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { shiftLimits, shiftTimes } from '../src/geometry/bins';
 import { type XAxisValues, buildXAxis, clipEdges } from '../src/geometry/coords';
 import { type CellEdges, clipToSlots } from '../src/geometry/levels';
 import { seamLimits } from '../src/geometry/pieces';
@@ -119,6 +120,40 @@ describe('seams between datasets', () => {
     clipEdges(left, right, 1.5, 2.5);
     expect(Array.from(left)).toEqual([1.5, 1.5, 2]);
     expect(Array.from(right)).toEqual([1.5, 2, 2.5]);
+  });
+});
+
+describe('seams between start labelled datasets', () => {
+  // Ten second bins labelled by their start, as echopype's MVBS is, in two
+  // abutting pieces. Both move half a bin, and so do the seams between them.
+  const half = 5e9;
+  const pieces = [nanos(...run(0, 10, 10)), nanos(...run(100, 10, 10))];
+  const limits = seamLimits(
+    pieces.map((pingTime) => ({ start: pingTime[0], end: pingTime[pingTime.length - 1] })),
+  );
+
+  function shifted(moveLimits: boolean): XAxisValues[] {
+    return pieces.map((pingTime, i) =>
+      buildXAxis('seconds', {
+        pingTime: shiftTimes(pingTime, half),
+        epoch: pieces[0][0],
+        limits: moveLimits ? shiftLimits(limits[i], half) : limits[i],
+      }),
+    );
+  }
+
+  it('meets at the shifted seam with neither overlap nor gap', () => {
+    const [a, b] = shifted(true);
+    expect(overlapping([a, b])).toBe(false);
+    expect(Math.max(...a.right)).toBe(100);
+    expect(b.left[0]).toBe(100);
+    expect(a.left[0]).toBe(0);
+  });
+
+  it('opens half a bin of gap when the seam stays where it was', () => {
+    const [a, b] = shifted(false);
+    expect(Math.max(...a.right)).toBe(95);
+    expect(b.left[0]).toBe(100);
   });
 });
 

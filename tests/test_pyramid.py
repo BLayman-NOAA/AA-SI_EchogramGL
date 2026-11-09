@@ -115,6 +115,16 @@ def test_vertical_reference_recorded(tmp_path):
     assert spec_range["verticalRef"] == "range"
 
 
+def test_bin_label_recorded(tmp_path):
+    ds = fixtures.synthetic(gridded=True)
+    spec = pyramid.build_pyramid(ds, tmp_path / "plain.zarr")
+    assert spec["binLabel"] == "centre"
+
+    ds.attrs["processing_function"] = "commongrid.compute_MVBS"
+    spec = pyramid.build_pyramid(ds, tmp_path / "mvbs.zarr")
+    assert spec["binLabel"] == "start"
+
+
 def test_bins_axis_only_offered_for_gridded(tmp_path):
     gridded = pyramid.build_pyramid(
         fixtures.synthetic(gridded=True), tmp_path / "a.zarr"

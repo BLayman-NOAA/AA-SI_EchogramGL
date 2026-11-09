@@ -23,6 +23,7 @@ import {
 } from '../app/EchogramView';
 import { channelOptions } from '../app/channels';
 import { type Layer, layerSpec } from '../app/layers';
+import type { LineSpec } from '../app/lines';
 import type { ViewSettings } from '../app/settings';
 import { PIXELS_PER_PING } from '../geometry/levels';
 import { colormapNames } from '../render/colormaps';
@@ -298,6 +299,14 @@ export class EchogramPanel {
   }
 
   /**
+   * Draw lines over the layers, replacing any drawn before. A line the axes
+   * cannot draw is hidden and the readout says why.
+   */
+  setLines(specs: LineSpec[]) {
+    this.view.setLines(specs);
+  }
+
+  /**
    * Ask the view again with nothing changed, which retries failed reads, as
    * a host's refresh may want after its data has been made available again.
    */
@@ -472,7 +481,9 @@ export class EchogramPanel {
     box.replaceChildren();
     if (probe) {
       const found = formatProbe(probe);
-      for (const line of [...found.position, ...found.values]) box.append(line, '\n');
+      for (const line of [...found.position, ...found.values, ...found.lines]) {
+        box.append(line, '\n');
+      }
       if (found.cell) box.append(text(found.cell, 'egl-dim'));
       return;
     }

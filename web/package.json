@@ -1,7 +1,7 @@
 {
   "name": "aa-si-echogram-gl",
   "type": "module",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A WebGPU echogram viewer, embeddable in any application that can hand it a container and a store.",
   "license": "SEE LICENSE IN ../LICENSE.md",
   "sideEffects": false,

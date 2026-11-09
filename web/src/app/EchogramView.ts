@@ -56,6 +56,7 @@ import {
   type Extent,
   type XAxisValues,
   clipMatrix,
+  medianSpacing,
   rangeToSample,
   remapRange,
   sampleToRange,
@@ -68,8 +69,18 @@ import {
 } from '../geometry/window';
 import { NODATA_HEX, parseHex } from '../render/colormaps';
 import { type LayerPass, LayerStack } from '../render/drawLayer';
+import { LineStack } from '../render/drawLines';
 import type { AlignmentProblem } from './alignment';
 import { attachInteraction } from './interaction';
+import {
+  type LineContext,
+  type LineSpec,
+  type ProbeLine,
+  drawnLines,
+  lineProblems,
+  packLine,
+  probeLines,
+} from './lines';
 import {
   type Layer,
   type LayerSpec,
@@ -358,6 +369,8 @@ export interface Probe {
   verticalRef: string;
   /** Visible layers, top of the stack first. */
   layers: ProbeLayer[];
+  /** Drawn lines with a point near the pointer's time, one per label. */
+  lines: ProbeLine[];
 }
 
 export interface StatisticsRequest {
@@ -435,6 +448,12 @@ export class EchogramView {
     return this.context.pool;
   }
   private layer?: LayerStack;
+  private lineStack?: LineStack;
+  private lineSpecs: LineSpec[] = [];
+  /** Each line's median spacing in nanoseconds, by id, which the readout reads within. */
+  private lineSpacing = new Map<string, number>();
+  /** The time origin the lines were packed against, which they move with. */
+  private packedFor?: number;
   private reducer?: Reducer;
 
   /**
@@ -667,14 +686,17 @@ export class EchogramView {
       });
     }
     const base = this.base;
+    const timeNs = time && this.epochNs !== undefined ? this.epochNs + x * 1e9 : undefined;
+    const lines = drawnLines(this.lineSpecs, this.lineContext());
     const probe: Probe = {
       x,
       y,
       xUnit,
       yUnit,
-      timeNs: time && this.epochNs !== undefined ? this.epochNs + x * 1e9 : undefined,
+      timeNs,
       verticalRef: base?.multiscales.verticalRef ?? 'depth',
       layers,
+      lines: timeNs === undefined ? [] : probeLines(lines, timeNs, this.lineSpacing),
     };
     return { probe, cells };
   }
@@ -1455,7 +1477,56 @@ export class EchogramView {
     return [
       ...this.notes(),
       ...[...this.problems].map(([layer, problem]) => `${layer}: ${problem.message}`),
+      ...lineProblems(this.lineSpecs, this.lineContext()).values(),
     ];
+  }
+
+  /** The lines a host has handed the view, drawn or not. */
+  get lines(): LineSpec[] {
+    return this.lineSpecs;
+  }
+
+  /**
+   * Draw lines over the value layers, replacing any drawn before.
+   *
+   * A line draws only on a time axis against metres from its own vertical
+   * reference, and `warnings` says why one does not. Lines are not settings:
+   * a host hands them to every view it opens.
+   */
+  setLines(specs: LineSpec[]) {
+    this.lineSpecs = specs.map((spec) => ({ ...spec }));
+    this.lineSpacing = new Map(specs.map((spec) => [spec.id, medianSpacing(spec.pingTime)]));
+    this.packLines();
+    this.render();
+    this.onViewChange?.();
+  }
+
+  /** Upload every line against the time origin, once there is one. */
+  private packLines() {
+    const stack = this.lineStack;
+    const epoch = this.epochNs;
+    if (!stack || epoch === undefined) return;
+    this.packedFor = epoch;
+    const packed = this.lineSpecs.map((spec) => ({
+      id: spec.id,
+      points: packLine(spec, epoch),
+      color: parseHex(spec.color),
+      width: spec.width,
+      opacity: spec.opacity,
+    }));
+    stack
+      .setLines(packed)
+      .then(() => this.render())
+      .catch((error) => {
+        // Packed again at the next render.
+        if (this.lineStack === stack && this.packedFor === epoch) this.packedFor = undefined;
+        this.onError?.(error);
+      });
+  }
+
+  private lineContext(): LineContext {
+    const { xUnit, yUnit } = this.settings;
+    return { xUnit, yUnit, verticalRef: this.base?.multiscales.verticalRef };
   }
 
   /** What a host should say about the sources, together and one by one. */
@@ -1474,6 +1545,9 @@ export class EchogramView {
 
   render() {
     if (!this.layer || this.destroyed) return;
+    // A new set of sources can bring a new time origin, which the lines' points
+    // are counted from.
+    if (this.epochNs !== this.packedFor) this.packLines();
     const started = performance.now();
     const encoder = this.context.device.createCommandEncoder();
     const pass = encoder.beginRenderPass({
@@ -1487,6 +1561,11 @@ export class EchogramView {
       ],
     });
     this.layer.draw(pass);
+    if (this.lineStack) {
+      const lines = drawnLines(this.lineSpecs, this.lineContext());
+      this.lineStack.setDrawn(lines.map((spec) => spec.id));
+      this.lineStack.draw(pass);
+    }
     pass.end();
     this.context.device.queue.submit([encoder.finish()]);
     // Smoothed, because one redraw either records the bundle or replays it and
@@ -1514,11 +1593,13 @@ export class EchogramView {
     for (const source of this.sources.values()) source.destroy();
     this.sources.clear();
     this.layer?.destroy();
+    this.lineStack?.destroy();
     this.reducer?.destroy();
 
     this.surface.unconfigure();
     this.canvas.remove();
     this.layer = undefined;
+    this.lineStack = undefined;
   }
 
   private configure() {
@@ -1672,10 +1753,9 @@ export class EchogramView {
 
   private applyView() {
     if (!this.layer || !this.viewport) return;
-    this.layer.setView(
-      clipMatrix(this.viewport.x, this.viewport.y),
-      this.viewport.yPerPixel,
-    );
+    const matrix = clipMatrix(this.viewport.x, this.viewport.y);
+    this.layer.setView(matrix, this.viewport.yPerPixel);
+    this.lineStack?.setView(matrix, [this.canvas.width, this.canvas.height]);
   }
 
   /** A gesture moved the view. Nothing is refetched that is already resident. */
@@ -1885,6 +1965,11 @@ export class EchogramView {
     this.layer = stack;
     for (const source of this.sources.values()) source.reinstall(stack);
     stack.setDraws(this.passes);
+    this.lineStack?.destroy();
+    this.lineStack = LineStack.create({ context: this.context, format: this.context.format });
+    this.packedFor = undefined;
+    this.packLines();
+    this.applyView();
   }
 
   /** Re-upload and rebuild after the device was replaced. */

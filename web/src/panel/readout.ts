@@ -12,6 +12,8 @@ export interface Readout {
   position: string[];
   /** One line per visible layer, top of the stack first. */
   values: string[];
+  /** One line per drawn line near the pointer's time. */
+  lines: string[];
   /** The size of the cell under the pointer, and the level it is drawn from. */
   cell?: string;
 }
@@ -19,8 +21,16 @@ export interface Readout {
 export function formatProbe(probe: Probe): Readout {
   const position = [horizontal(probe), vertical(probe)];
   const values = probe.layers.map((layer) => `${layer.label}  ${valueText(layer)}`);
+  const lines = probe.lines.map(
+    (line) => `${line.label}  ${line.value === null ? 'no data' : `${line.value.toFixed(1)} m`}`,
+  );
   const drawn = probe.layers.find((layer) => layer.cell);
-  return { position, values, cell: drawn?.cell ? cellText(drawn, probe) : undefined };
+  return {
+    position,
+    values,
+    lines,
+    cell: drawn?.cell ? cellText(drawn, probe) : undefined,
+  };
 }
 
 function horizontal(probe: Probe): string {

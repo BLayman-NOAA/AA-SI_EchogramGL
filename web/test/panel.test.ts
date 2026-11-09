@@ -29,6 +29,7 @@ function probe(overrides: Partial<Probe> = {}): Probe {
     timeNs: Date.parse('2016-07-25T21:03:40.400Z') * 1e6,
     verticalRef: 'depth',
     layers: [layer()],
+    lines: [],
     ...overrides,
   };
 }
@@ -82,6 +83,20 @@ describe('the hover readout', () => {
     );
     expect(found.position).toEqual(['ping 1234', 'range 411.0 m']);
     expect(found.cell).toBe('cell 1 ping x 0.19 m  (level 0, 1 ping)');
+  });
+
+  it('reads the depth of each line under the pointer', () => {
+    const found = formatProbe(
+      probe({
+        lines: [
+          { id: 'fit#a', label: 'dive_fit', value: 42.26, verticalRef: 'depth' },
+          { id: 'u99#a', label: 'dive_u99', value: null, verticalRef: 'depth' },
+        ],
+      }),
+    );
+    expect(found.values).toEqual(['38 kHz  -67.3 dB']);
+    expect(found.lines).toEqual(['dive_fit  42.3 m', 'dive_u99  no data']);
+    expect(formatProbe(probe()).lines).toEqual([]);
   });
 
   it('puts durations in the unit that reads best', () => {

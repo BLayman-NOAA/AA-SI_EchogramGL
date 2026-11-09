@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { WgslReflect } from 'wgsl_reflect';
 
+import lineSource from '../src/render/passes/line.wgsl?raw';
 import source from '../src/render/passes/value.wgsl?raw';
 
 /**
@@ -194,5 +195,32 @@ describe('where a sample is drawn', () => {
     // Centred, so the tap count can differ between two channels on different
     // sample intervals without moving one of them relative to the other.
     expect(source).toContain('round(centre - f32(in.taps) * 0.5)');
+  });
+});
+
+describe('line pass', () => {
+  const line = new WgslReflect(lineSource);
+
+  it('declares the entry points the pipeline asks for', () => {
+    expect(line.entry.vertex.map((e) => e.name)).toEqual(['vs_line']);
+    expect(line.entry.fragment.map((e) => e.name)).toEqual(['fs_line']);
+  });
+
+  it('binds the view, its parameters and its points in one group', () => {
+    const bindings = Object.fromEntries(
+      line.uniforms.map((u) => [u.name, `${u.group}.${u.binding}`]),
+    );
+    expect(bindings).toEqual({ view: '0.0', params: '0.1' });
+    const points = line.storage.find((s) => s.name === 'points');
+    expect(`${points?.group}.${points?.binding}`).toBe('0.2');
+  });
+
+  it('lays the uniform blocks out the way the buffers are written', () => {
+    const view = line.uniforms.find((u) => u.name === 'view');
+    const params = line.uniforms.find((u) => u.name === 'params');
+    expect(view?.size).toBe(64);
+    expect(offsetsOf(view)).toEqual({ matrix: 0, viewport: 48 });
+    expect(params?.size).toBe(32);
+    expect(offsetsOf(params)).toEqual({ color: 0, width: 16 });
   });
 });

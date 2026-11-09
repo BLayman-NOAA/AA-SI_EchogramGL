@@ -69,6 +69,28 @@ def test_unknown_mounts_and_escapes_are_refused(client):
     assert header.json()["detail"] == gone.json()["detail"]
 
 
+def test_the_line_route(client, lined):
+    client, cache = client
+    mount = resolve(client, cache, step="lines").json()["instances"][0]["mount"]
+    answer = client.get(f"/api/line/{mount}/line_a")
+    assert answer.status_code == 200
+    assert answer.headers["cache-control"] == "no-store"
+    found = answer.json()
+    assert len(found["pingTime"]) == PINGS
+    assert found["value"][3] is None
+    assert found["verticalReference"] == "depth"
+    missing = client.get(f"/api/line/{mount}/nothing")
+    assert missing.status_code == 404
+    assert "nothing" in missing.json()["detail"]
+    value = client.get(f"/api/line/{mount}/Sv")
+    assert value.status_code == 400
+    assert "not a line" in value.json()["detail"]
+    gone = client.get("/api/line/0123456789abcdef/line_a")
+    assert gone.status_code == 410
+    header = client.get("/api/describe/0123456789abcdef")
+    assert gone.json()["detail"] == header.json()["detail"]
+
+
 def test_a_root_outside_the_allowed_ones_is_forbidden(client, tmp_path):
     client, _ = client
     answer = resolve(client, tmp_path / "elsewhere")

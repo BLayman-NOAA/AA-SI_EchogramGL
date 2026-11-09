@@ -6,13 +6,16 @@ import { fileURLToPath } from 'node:url';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { pingAt } from '../src/app/Source';
 import { FetchStore } from '../src/data/FetchStore';
 import { type LevelReader, openEchogramStore } from '../src/data/store';
+import { shiftTimes, shiftVertical } from '../src/geometry/bins';
 import {
   type VerticalGeometry,
   buildXAxis,
   cellEdges,
   medianSpacing,
+  pingExtent,
   pingsInRange,
   rangeToSample,
   remapRange,
@@ -259,6 +262,38 @@ describe('verticalFor', () => {
     const indexed = verticalFor('range_sample', metric);
     expect(sampleToRange(indexed, 0, 3)).toBe(sampleToRange(indexed, 2, 3));
     expect(sampleToRange(metric, 0, 3)).not.toBe(sampleToRange(metric, 2, 3));
+  });
+});
+
+describe('start labelled bins, shifted to their centres', () => {
+  const bin = 10;
+  const times = Float64Array.from({ length: 6 }, (_, i) => i * bin * 1e9);
+
+  it('draws each cell from its label to the next', () => {
+    const pingTime = shiftTimes(times, (bin / 2) * 1e9);
+    const axis = buildXAxis('seconds', { pingTime, epoch: times[0] });
+    for (let i = 0; i < times.length; i += 1) {
+      expect(axis.left[i]).toBeCloseTo(i * bin, 9);
+      expect(axis.right[i]).toBeCloseTo((i + 1) * bin, 9);
+      expect(pingAt(axis, i * bin + 0.3 * bin)).toBe(i);
+    }
+  });
+
+  it('round trips a sample through the shifted vertical', () => {
+    const geometry: VerticalGeometry = {
+      ...shiftVertical(
+        { rangeStart: Float64Array.from([2, 3]), rangeStep: Float64Array.from([0.5, 0.5]) },
+        true,
+      ),
+      samples: 20,
+    };
+    expect(pingExtent(geometry, 0)).toEqual([2.25, 12.25]);
+    for (const sample of [0, 7, 19]) {
+      expect(rangeToSample(geometry, 1, sampleToRange(geometry, 1, sample))).toBeCloseTo(
+        sample,
+        12,
+      );
+    }
   });
 });
 

@@ -121,6 +121,7 @@ class FakeView {
   readonly warnings = ['3 files of steps failed to open.'];
   readonly info = undefined;
   readonly setOptions = vi.fn(async () => undefined);
+  readonly setLines = vi.fn();
 
   constructor(readonly options: EchogramViewOptions) {
     views.push(this);
@@ -186,11 +187,40 @@ describe('a panel whose view cannot describe itself', () => {
       yUnit: 'meters',
       verticalRef: 'depth',
       layers: [],
+      lines: [],
     };
     view.options.onHover!(probe);
     view.options.onViewChange!();
     const readout = all(container).find((element) => element.className === 'egl-readout')!;
     expect(readout.textContent).not.toContain('failed to open');
     expect(readout.textContent).toContain('20.0 m');
+  });
+
+  it('hands lines to the view and reads them under the pointer', () => {
+    const { panel, view } = open();
+    const line = {
+      id: 'fit#a',
+      label: 'dive_fit',
+      pingTime: Float64Array.from([0, 1]),
+      value: Float64Array.from([10, 11]),
+      verticalRef: 'depth' as const,
+      color: '#e040fb',
+      width: 2,
+      opacity: 1,
+      visible: true,
+    };
+    panel.setLines([line]);
+    expect(view.setLines).toHaveBeenCalledWith([line]);
+    view.options.onHover!({
+      x: 10,
+      y: 20,
+      xUnit: 'seconds',
+      yUnit: 'meters',
+      verticalRef: 'depth',
+      layers: [],
+      lines: [{ id: 'fit#a', label: 'dive_fit', value: 10.04, verticalRef: 'depth' }],
+    });
+    const readout = all(container).find((element) => element.className === 'egl-readout')!;
+    expect(readout.textContent).toContain('dive_fit  10.0 m');
   });
 });

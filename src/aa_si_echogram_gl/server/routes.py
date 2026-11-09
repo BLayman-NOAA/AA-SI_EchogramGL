@@ -31,8 +31,8 @@ def build_router(mounts: Mounts, *, storage_options=None) -> APIRouter:
     """The catalog and data routes over one Mounts, for any FastAPI host.
 
     Routes, relative to wherever the host includes the router:
-    `GET /api/resolve`, `GET /api/open`, `GET /api/describe/{mount}` and
-    `GET /mount/{mount}/{key}`.
+    `GET /api/resolve`, `GET /api/open`, `GET /api/describe/{mount}`,
+    `GET /api/line/{mount}/{var}` and `GET /mount/{mount}/{key}`.
 
     Args:
         mounts: The mounts every route reads and adds to. A host that limits
@@ -56,6 +56,10 @@ def build_router(mounts: Mounts, *, storage_options=None) -> APIRouter:
     @router.get("/api/describe/{mount}")
     def describe(mount: str) -> Response:
         return _json(lambda: mounts.describe(mount))
+
+    @router.get("/api/line/{mount}/{var}")
+    def line(mount: str, var: str) -> Response:
+        return _json(lambda: mounts.line(mount, var))
 
     @router.get("/mount/{mount}/{key:path}")
     def chunk(mount: str, key: str) -> Response:

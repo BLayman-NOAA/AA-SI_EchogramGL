@@ -35,7 +35,7 @@ manager writes it."""
 
 INDEX_THREADS = 16
 
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 """Part of every cached record's key. Bumped when what a record holds, or the
 rules that compute it, change, so records written before are missed."""
 
@@ -718,6 +718,9 @@ def _dataset_output(name, form, url, storage_options, stamp):
         ds = describe.open_dataset(url, storage_options)
         variables = describe.drawable_variables(ds)
         default = describe.value_var(ds) if variables else None
+        # A line has nothing to be drawn over without a value beside it.
+        if variables:
+            variables = variables + describe.line_variables(ds)
         return {"variables": variables, "default": default}
 
     try:
@@ -740,10 +743,16 @@ def _dataset_output(name, form, url, storage_options, stamp):
 
 
 def _choose_var(output, var):
-    """The variable of a dataset output to draw, refusing one it lacks."""
-    names = [item["name"] for item in output.get("variables", [])]
+    """The variable of a dataset output to draw, refusing one it lacks or a line."""
+    variables = output.get("variables", [])
+    names = [item["name"] for item in variables if item["kind"] != "line"]
     if var is None:
         return output.get("default") or (names[0] if names else None)
+    if any(item["name"] == var and item["kind"] == "line" for item in variables):
+        raise CatalogError(
+            f"{var!r} is a line; it is drawn over a value variable through "
+            "/api/line, not as one"
+        )
     if var not in names:
         raise CatalogError(
             f"{output['name']} has no variable {var!r} to draw; it has "

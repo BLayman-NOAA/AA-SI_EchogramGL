@@ -43,6 +43,8 @@ export interface Multiscales {
   nodata: number;
   nodataThreshold: number;
   dataType: string;
+  /** Whether each cell is labelled by the start of its bin; absent in older stores. */
+  binLabel?: 'start' | 'centre';
   channelDim: string | null;
   verticalRef: 'range' | 'depth';
   rangeVar?: string;
@@ -71,10 +73,23 @@ export interface ChannelGeometry {
   rangeStep: Float64Array;
 }
 
+/** What the server said of an error it answered with, beside its code. */
+export interface StoreErrorDetail {
+  /** The HTTP status. */
+  status?: number;
+  /** The server's own message, when its body has one beside the code. */
+  detail?: string;
+}
+
 export class StoreError extends Error {
-  constructor(message: string) {
+  readonly status?: number;
+  readonly detail?: string;
+
+  constructor(message: string, { status, detail }: StoreErrorDetail = {}) {
     super(message);
     this.name = 'StoreError';
+    this.status = status;
+    this.detail = detail;
   }
 }
 

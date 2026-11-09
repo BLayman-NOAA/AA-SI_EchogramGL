@@ -25,6 +25,20 @@ resolves them."""
 
 LABEL_HINTS = ("label", "cluster")
 
+LINE_EXCLUDED = ("latitude", "longitude", "x_distance", "transducer_depth",
+                 "water_level", "vertical_offset", "heave", "pitch", "roll",
+                 "heading")
+"""Per ping platform variables, which geometry reads or which are not depths,
+never offered as lines."""
+
+METRES = ("m", "meter", "meters", "metre", "metres")
+
+VERTICAL_REFERENCES = {"surface": "depth", "transducer": "range"}
+"""A line's `vertical_reference` attribute in the header's words."""
+
+BIN_LABEL_FUNCTIONS = ("commongrid.compute_MVBS",)
+"""echopype processing functions whose cells are labelled by their start."""
+
 TILE = {"channel": 1, "ping": 2048, "sample": 1024}
 """Chunk length per axis the server serves a variable in. 2048 pings is the
 client's tile height, so a tile reads one row of chunks. See `tiles`."""
@@ -122,6 +136,104 @@ def drawable_variables(ds):
     return values or found
 
 
+def is_line(ds, name):
+    """Whether a variable is a float depth along ping_time alone, drawable as a line.
+
+    A boolean or integer variable along ping_time is a flag or a count, not a line.
+    """
+    values = ds[name]
+    if values.dims != ("ping_time",) or values.dtype.kind != "f":
+        return False
+    if name in LINE_EXCLUDED or name in VERTICAL_NAMES:
+        return False
+    units = values.attrs.get("units")
+    return units is None or units in METRES
+
+
+def line_variables(ds):
+    """Float variables along ping_time alone, drawable as lines over a value.
+
+    Returns:
+        list: `{name, kind: "line", dims, channels: None, samples: None,
+        verticalReference, units, longName}` per line, in the dataset's order.
+    """
+    found = []
+    for name, values in ds.data_vars.items():
+        if not is_line(ds, name):
+            continue
+        attrs = values.attrs
+        found.append({
+            "name": name,
+            "kind": "line",
+            "dims": ["ping_time"],
+            "channels": None,
+            "samples": None,
+            "verticalReference": vertical_reference(attrs),
+            "units": attrs.get("units"),
+            "longName": attrs.get("long_name"),
+        })
+    return found
+
+
+def vertical_reference(attrs):
+    """`depth` for a line measured from the surface, `range` from the transducer."""
+    return VERTICAL_REFERENCES.get(attrs.get("vertical_reference"), "depth")
+
+
+def line_data(ds, var):
+    """One line's times and values, ready for JSON.
+
+    Returns:
+        dict: `{name, longName, units, verticalReference, pingTime, value}`,
+        times as int nanoseconds and values as floats, None where not finite.
+
+    Raises:
+        LookupError: If the dataset has no such variable.
+        geometry.GeometryError: If the variable is not a line.
+    """
+    if var not in ds.data_vars:
+        raise LookupError(f"no variable {var!r}")
+    if not is_line(ds, var):
+        raise geometry.GeometryError(
+            f"{var!r} is not a line: a line is a depth in metres along "
+            "ping_time alone"
+        )
+    values = ds[var]
+    times = ds["ping_time"].values.astype("datetime64[ns]").astype("int64")
+    depths = np.asarray(values.values, dtype="float64")
+    return {
+        "name": var,
+        "longName": values.attrs.get("long_name"),
+        "units": values.attrs.get("units"),
+        "verticalReference": vertical_reference(values.attrs),
+        "pingTime": times.tolist(),
+        "value": [float(v) if np.isfinite(v) else None for v in depths],
+    }
+
+
+def bin_label(ds, var=None):
+    """`start` when each cell is labelled by the start of its bin, else `centre`.
+
+    echopype's MVBS says so in the dataset's `processing_function`. A label
+    grid regridded from MVBS cells may carry no dataset attributes, so a
+    gridded labels variable, or one marked with `source_variable`, is taken
+    as start labelled too.
+    """
+    if ds.attrs.get("processing_function") in BIN_LABEL_FUNCTIONS:
+        return "start"
+    if var is None:
+        return "centre"
+    if "source_variable" in ds[var].attrs:
+        return "start"
+    try:
+        range_var = geometry.resolve_range_var(ds)
+    except geometry.GeometryError:
+        return "centre"
+    if kind_of(ds, var, range_var) == "labels" and geometry.is_gridded(ds, range_var):
+        return "start"
+    return "centre"
+
+
 def kind_of(ds, var, range_var):
     """`labels`, `mvbs` or `sv`, which sets how a layer opens.
 
@@ -211,6 +323,7 @@ def describe(url, storage_options=None, var=None):
         "verticalRef": meta["vertical_ref"],
         "rangeVar": range_var,
         "gridded": meta["gridded"],
+        "binLabel": bin_label(ds, var),
         "hasGps": meta["has_gps"],
         "channelNames": meta["channel_names"],
         "channelFrequencies": meta["channel_frequencies"],

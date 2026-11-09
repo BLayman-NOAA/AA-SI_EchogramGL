@@ -6,6 +6,8 @@ import {
   describeFound,
   describeMiss,
   draws,
+  lineUrl,
+  lineVariables,
   preferred,
   sameCheckpoint,
   sourceName,
@@ -136,9 +138,19 @@ describe('choosing what of a step to draw', () => {
 
   it('offers every drawable variable of every output, and nothing undrawable', () => {
     expect(choices(embed)).toEqual([
-      { output: 'ds_normalized', var: 'Sv', label: 'ds_normalized: Sv (MVBS)' },
-      { output: 'ds_normalized', var: GRID, label: `ds_normalized: ${GRID} (labels)` },
-      { output: 'gridded_results', var: '_da', label: 'gridded_results: _da (labels)' },
+      { output: 'ds_normalized', var: 'Sv', kind: 'mvbs', label: 'ds_normalized: Sv (MVBS)' },
+      {
+        output: 'ds_normalized',
+        var: GRID,
+        kind: 'labels',
+        label: `ds_normalized: ${GRID} (labels)`,
+      },
+      {
+        output: 'gridded_results',
+        var: '_da',
+        kind: 'labels',
+        label: 'gridded_results: _da (labels)',
+      },
     ]);
   });
 
@@ -168,6 +180,34 @@ describe('choosing what of a step to draw', () => {
     const [sv, grid] = choices(embed);
     expect(draws(embed, sv)).toBe(true);
     expect(draws(embed, grid)).toBe(false);
+  });
+
+  it('offers a line beside the value, and says where each line is', () => {
+    const fit = {
+      name: 'dive_fit',
+      kind: 'line' as const,
+      dims: ['ping_time'],
+      channels: null,
+      samples: null,
+      verticalReference: 'depth' as const,
+      units: 'm',
+      longName: 'dive fit',
+    };
+    const lined: Resolution = {
+      ...embed,
+      outputs: [
+        { ...embed.outputs![0], variables: [variable('Sv', 'mvbs', 2), fit] },
+        embed.outputs![1],
+      ],
+    };
+    expect(choices(lined)[1]).toEqual({
+      output: 'ds_normalized',
+      var: 'dive_fit',
+      kind: 'line',
+      label: 'ds_normalized: dive_fit (line)',
+    });
+    expect(lineVariables(lined)).toEqual([{ output: 'ds_normalized', variable: fit }]);
+    expect(lineVariables(embed)).toEqual([]);
   });
 
   it('names a source by its step, and by its variable when not the default', () => {
@@ -251,6 +291,12 @@ describe('what the viewer opens for a resolution', () => {
     ]);
     const pyramid = { ...resolution, kind: 'pyramid' as const, mount: 'p1' };
     expect(toSpec('/echogram', pyramid)).toBe('/echogram/mount/p1/');
+  });
+
+  it('finds a line under the server, the name encoded', () => {
+    expect(lineUrl(server, 'm1', 'dive_fit')).toBe('http://127.0.0.1:8000/api/line/m1/dive_fit');
+    expect(lineUrl('/echogram/', 'm1', 'a b')).toBe('/echogram/api/line/m1/a%20b');
+    expect(lineUrl('/echogram', 'm1', 'x')).toBe('/echogram/api/line/m1/x');
   });
 });
 

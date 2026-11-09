@@ -84,6 +84,8 @@ export interface Header {
   verticalRef: 'range' | 'depth';
   rangeVar: string;
   gridded: boolean;
+  /** Whether each cell is labelled by the start of its bin, as MVBS is. */
+  binLabel?: 'start' | 'centre';
   hasGps: boolean;
   channelNames?: string[] | null;
   channelFrequencies?: number[] | null;
@@ -103,8 +105,11 @@ export async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T
     throw new StoreError(`${response.status} from ${url}: ${text.slice(0, 200)}`);
   }
   if (!response.ok) {
-    const message = (body as { error?: string }).error ?? response.statusText;
-    throw new StoreError(message);
+    const { error, message } = body as { error?: string; message?: string };
+    throw new StoreError(error ?? response.statusText, {
+      status: response.status,
+      detail: typeof message === 'string' ? message : undefined,
+    });
   }
   return body as T;
 }
@@ -131,6 +136,7 @@ export function multiscalesOf(header: Header): Multiscales {
     nodata: header.nodata,
     nodataThreshold: header.nodataThreshold,
     dataType: header.dataType,
+    binLabel: header.binLabel,
     channelDim: header.order.channel === null ? null : header.dims[header.order.channel],
     verticalRef: header.verticalRef,
     rangeVar: header.rangeVar,

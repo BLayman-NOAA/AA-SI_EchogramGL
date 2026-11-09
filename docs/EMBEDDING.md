@@ -210,7 +210,8 @@ await panel.addSource('per-file', {
 How a host finds its data is its own business: from a recipe, a cache, a
 list of paths or a database. `aa-echogram serve` is one answer: `/api/resolve`
 names a recipe step's checkpoint, `/api/open` a store or dataset at a path,
-and `/api/describe/<mount>` serves the headers. The development page's two
+`/api/describe/<mount>` serves the headers, and `/api/line/<mount>/<var>` one
+line of a mounted dataset. The development page's two
 pickers, under `web/src/shell/providers/`, show both and the small interface
 a picker implements.
 
@@ -243,7 +244,9 @@ what it names under ids that stay the same across resolves. Errors are raised
 as `HTTPException`: a bad request 400, a path outside the allowed folders
 403 ("... is outside the folders this server reads"), nothing there 404, a
 mount the server has not handed out 410, and a read that failed 500 with the
-reason, including a dataset that can no longer be opened. `server.create_app` wraps the router in an application of its
+reason, including a dataset that can no longer be opened. The routes are
+`GET /api/resolve`, `GET /api/open`, `GET /api/describe/{mount}`,
+`GET /api/line/{mount}/{var}` and `GET /mount/{mount}/{key}`. `server.create_app` wraps the router in an application of its
 own, for `uvicorn aa_si_echogram_gl.server.app:create_app --factory`.
 
 ### Drawing what the server answered
@@ -292,6 +295,48 @@ await view.setOptions({
 });
 ```
 
+### Lines
+
+A dataset can hold lines beside its value: numeric variables along
+`ping_time` alone, in metres, such as the fitted depth `add_line_overlay`
+writes. The server lists them under `outputs[i].variables` with `kind:
+'line'` and a `verticalReference` of `depth` (from the surface) or `range`
+(from the transducer). A line is never a source: `/api/resolve` refuses
+`var=<line>` with a 400, and `lineVariables(resolution)` lists the lines a
+resolution offers so a picker can leave them out. Each is read from the mount
+of the value it rides on, one fetch per instance:
+
+```ts
+import { fetchLine, lineUrl } from 'aa-si-echogram-gl';
+
+const line = await fetchLine(lineUrl('/echogram/', instance.mount, 'dive_fit'));
+panel.setLines([
+  {
+    id: `dive_fit#${instance.id}`,
+    label: 'dive_fit',
+    pingTime: line.pingTime,
+    value: line.value,          // NaN where the line has a gap
+    verticalRef: line.verticalRef,
+    color: '#e040fb',
+    width: 2,
+    opacity: 1,
+    visible: true,
+  },
+]);
+```
+
+`setLines` replaces every line the view had. Lines draw over the layers on a
+time axis against metres, and only where the line's vertical reference is the
+bottom layer's; otherwise a line is hidden and `view.warnings` says why, as
+`dive_fit is hidden: lines are drawn on a time axis, and x is pings`. Lines
+are not part of `ViewSettings`, so a host hands them to every view it opens or
+restores.
+
+MVBS is labelled by the start of each bin, in time and in depth. A described
+dataset says so with `binLabel: 'start'` in its header, and a pyramid built
+from MVBS with `dataType: 'MVBS'`; the view draws such cells centred on their
+bins, so a line carrying true time and depth sits where it belongs.
+
 ## What is under the cursor
 
 The panel shows, in the top right corner of the echogram, the time and depth
@@ -302,8 +347,13 @@ drawn, which says what level of the pyramid is on screen:
 2016-07-25 21:03:40 UTC
 depth 411.0 m
 38 kHz  -67.3 dB
+dive_fit  412.3 m
 cell 80 s x 2.00 m  (level 3, 8 pings)
 ```
+
+A drawn line within one ping spacing of the pointer's time reads its depth
+there, or `no data` in a gap. Lines sharing a label, the pieces of one line
+over a mapped step, read as one.
 
 The value comes from the decoded tile already in memory, so it costs no
 request and no read back from the GPU. With nothing under the pointer the box

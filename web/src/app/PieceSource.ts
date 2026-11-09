@@ -147,6 +147,8 @@ export class PieceSource implements ViewSource {
     if (this.placed) return;
     const first = Math.min(...this.pieces.map((piece) => piece.instance.start));
     const epoch = this.host.epoch(first);
+    // The indexed span, without the half bin a start labelled piece is drawn
+    // shifted by: it only chooses which pieces open and bounds the view.
     for (const piece of this.pieces) {
       piece.x = [(piece.instance.start - epoch) / 1e9, (piece.instance.end - epoch) / 1e9];
     }

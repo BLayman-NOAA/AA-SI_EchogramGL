@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "aa-si-echogram-gl"
-version = "0.0.1.dev0"
+version = "0.2.0"
 description = "GPU echogram viewer: store builder, control plane, and web component."
 readme = "README.md"
 requires-python = ">=3.11"

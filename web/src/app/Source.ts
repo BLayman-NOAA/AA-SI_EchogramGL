@@ -33,6 +33,7 @@ import type { GpuContext } from '../device/context';
 import { halfToNumber } from '../data/values';
 import { writeValues } from '../device/textures';
 import type { AxisContext, XUnit, YUnit } from '../geometry/axes';
+import { binEdgeShift, shiftLimits, shiftTimes, shiftVertical } from '../geometry/bins';
 import {
   type Extent,
   type TimeLimits,
@@ -641,23 +642,30 @@ export class PyramidSource implements ViewSource {
     const stamp = this.levelGeneration;
     const level = await this.store.level(index);
     const shape = { pings: level.pings, samples: level.samples };
+    const multiscales = this.store.multiscales;
+    const factor = level.entry.factors.ping ?? 1;
+
+    const labels = await level.readSidecar('ping_time');
+    if (!labels) throw new Error(`level ${index} has no ping_time sidecar`);
+    // Cells labelled by their bin's start are moved to its centre, in time
+    // and in depth, before anything is built from them.
+    const shift = binEdgeShift(multiscales, labels, factor);
+    const pingTime = shiftTimes(labels, shift);
+
     // Every channel, not only the one asked for. The sidecar is one array for
     // the whole level and is read whole either way, so slicing the rest of it
     // costs nothing and a layer added later needs no second read.
     const verticals = new Map<number, VerticalGeometry>();
     for (let channel = 0; channel < level.channels; channel += 1) {
       const geometry = await level.geometry(channel);
-      verticals.set(channel, { ...geometry, samples: shape.samples });
+      verticals.set(channel, { ...shiftVertical(geometry, shift > 0), samples: shape.samples });
     }
     const vertical = spanChannels(verticals, shape.samples);
 
-    const pingTime = await level.readSidecar('ping_time');
-    if (!pingTime) throw new Error(`level ${index} has no ping_time sidecar`);
     const xDistance = await level.readSidecar('x_distance');
     const binStart = await level.readSidecar('bin_ping_start');
     const binEnd = await level.readSidecar('bin_ping_end');
 
-    const multiscales = this.store.multiscales;
     const context: AxisContext = {
       dataType: multiscales.dataType,
       verticalRef: multiscales.verticalRef,
@@ -666,13 +674,14 @@ export class PyramidSource implements ViewSource {
         binStart && binEnd ? [binStart[0], binEnd[binEnd.length - 1]] : undefined,
     };
 
-    const factor = level.entry.factors.ping ?? 1;
     const source: XSource = {
       pingTime,
       xDistance,
       factor,
-      epoch: this.host.epoch(pingTime[0]),
-      limits: this.limits,
+      // From the stored first ping, so the view's origin is the same whichever
+      // source sets it and pieces are placed against it unshifted.
+      epoch: this.host.epoch(labels[0]),
+      limits: shiftLimits(this.limits, shift),
     };
     const axis = buildXAxis(this.host.xUnit, source);
     const grid = planTiles(shape, {

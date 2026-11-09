@@ -130,7 +130,7 @@ function mountPaths(server: string, host: ProviderHost, autoOpen: boolean): HTML
       }
       note.textContent = `opening ${where}...`;
       const resolution = await fetchJson<Resolution>(openUrl(server, where));
-      const offered = choices(resolution);
+      const offered = choices(resolution).filter((choice) => choice.kind !== 'line');
       if (offered.length > 1) {
         found = { where, resolution };
         choose.offer(offered, preferred(offered, resolution, memory.read()));

@@ -29,7 +29,9 @@
  * that builds its own controls. `EchogramPanel` is the echogram with the
  * controls that change how it is drawn, in collapsible sections, and a
  * readout of what is under the pointer. Neither chooses data: a host does,
- * and hands it over with `setStore`, `addSource` or `replaceSource`.
+ * and hands it over with `setStore`, `addSource` or `replaceSource`. Lines
+ * drawn over the layers, such as a dive's fitted depth, are handed over the
+ * same way with `setLines`.
  *
  * `shell/` is deliberately absent. It is the development page, with its own
  * data pickers, and it is what an embedding host replaces with its own.
@@ -58,6 +60,10 @@ export {
 
 export { type Readout, formatProbe } from './panel/readout';
 
+export { type LineSpec, type ProbeLine } from './app/lines';
+
+export { type LineData, type LinePayload, fetchLine, lineData } from './data/lines';
+
 export {
   type Header,
   type PieceSetSpec,
@@ -79,6 +85,8 @@ export {
   describeFound,
   describeMiss,
   draws,
+  lineUrl,
+  lineVariables,
   preferred,
   sameCheckpoint,
   sourceName,
@@ -155,4 +163,8 @@ export { type XUnit, type YUnit, AxisUnitError } from './geometry/axes';
 
 export { type Extent } from './geometry/coords';
 
-export { colormapNames } from './render/colormaps';
+export { type BinLabelling, binEdgeShift } from './geometry/bins';
+
+// Label colors, for a host that charts what a label layer draws.
+export { NOISE_COLOR, colormapNames } from './render/colormaps';
+export { paletteColors } from './render/palettes';

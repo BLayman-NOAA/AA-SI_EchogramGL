@@ -17,15 +17,25 @@ import type { PieceSetSpec } from '../data/pieces';
 /** How an output can be drawn. */
 export type OutputKind = 'pyramid' | 'dataset';
 
-/** A variable of a dataset output the viewer can draw. */
+/**
+ * A variable of a dataset output the viewer can draw.
+ *
+ * A line is a depth along ping_time alone, drawn over a value variable of the
+ * same output through `lineUrl` rather than opened as a layer.
+ */
 export interface OutputVariable {
   name: string;
   /** What its values are, which decides how a new layer colors it. */
-  kind: 'sv' | 'mvbs' | 'labels';
+  kind: 'sv' | 'mvbs' | 'labels' | 'line';
   dims: string[];
   /** Null for a variable with no channel axis, such as cluster labels. */
   channels: number | null;
-  samples: number;
+  /** Null for a line. */
+  samples: number | null;
+  /** A line's vertical reference: depth from the surface, range from the transducer. */
+  verticalReference?: 'depth' | 'range';
+  units?: string | null;
+  longName?: string | null;
 }
 
 /** One output of a step, and whether and how it can be drawn. */
@@ -44,6 +54,8 @@ export interface Output {
 export interface Choice {
   output: string;
   var?: string;
+  /** The variable's kind; absent for a pyramid. */
+  kind?: OutputVariable['kind'];
   label: string;
 }
 
@@ -149,6 +161,24 @@ function under(server: string, path: string): string {
   return `${server.endsWith('/') ? server : `${server}/`}${path}`;
 }
 
+/** Where one line of a mounted dataset is read, for `fetchLine`. */
+export function lineUrl(server: string, mount: string, name: string): string {
+  return under(server, `api/line/${mount}/${encodeURIComponent(name)}`);
+}
+
+/** Every line the outputs of a resolution offer beside their values. */
+export function lineVariables(
+  resolution: Resolution,
+): { output: string; variable: OutputVariable }[] {
+  const found: { output: string; variable: OutputVariable }[] = [];
+  for (const output of resolution.outputs ?? []) {
+    for (const variable of output.variables ?? []) {
+      if (variable.kind === 'line') found.push({ output: output.name, variable });
+    }
+  }
+  return found;
+}
+
 /**
  * What a resolution is called as a source.
  *
@@ -178,6 +208,7 @@ export function choices(resolution: Resolution): Choice[] {
         found.push({
           output: output.name,
           var: variable.name,
+          kind: variable.kind,
           label: `${output.name}: ${variable.name} (${KINDS[variable.kind] ?? variable.kind})`,
         });
       }
@@ -191,7 +222,12 @@ export function choices(resolution: Resolution): Choice[] {
 }
 
 /** What each kind of variable is called in a choice's label. */
-export const KINDS: Record<string, string> = { sv: 'Sv', mvbs: 'MVBS', labels: 'labels' };
+export const KINDS: Record<string, string> = {
+  sv: 'Sv',
+  mvbs: 'MVBS',
+  labels: 'labels',
+  line: 'line',
+};
 
 /**
  * Which choice to select first: the one remembered if it is on offer, else

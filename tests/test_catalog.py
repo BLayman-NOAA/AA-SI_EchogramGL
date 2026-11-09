@@ -10,7 +10,7 @@ from urllib.parse import urlencode
 
 import numpy as np
 import pytest
-from catalog_fixtures import NEW, key, write_entry, write_zarr
+from catalog_fixtures import NEW, key, with_lines, write_entry, write_zarr
 from recipe_ops import FILES, PINGS, file_mvbs
 
 from aa_si_echogram_gl import catalog, describe, fixtures, serve
@@ -555,6 +555,120 @@ def test_an_unknown_variable_is_a_bad_request(served, embedded):
     base, cache = served
     query = urlencode({"cache": str(cache), "step": "embed_results", "var": "nope"})
     assert fetch(f"{base}/api/resolve?{query}")[0] == 400
+
+
+def test_lines_are_listed_beside_the_value(lined):
+    cache, _ = lined
+    found = catalog.resolve_cache([str(cache)], "lines")
+    [output] = found["outputs"]
+    variables = {item["name"]: item for item in output["variables"]}
+    kinds = {name: item["kind"] for name, item in variables.items()}
+    assert kinds == {"Sv": "mvbs", "line_a": "line", "line_b": "line"}
+    assert output["default"] == "Sv"
+    assert found["var"] == "Sv"
+    line_a = variables["line_a"]
+    assert line_a["verticalReference"] == "depth"
+    assert line_a["units"] == "m"
+    assert line_a["longName"] == "line a"
+    assert line_a["dims"] == ["ping_time"]
+    assert variables["line_b"]["verticalReference"] == "range"
+
+
+def test_a_line_is_never_the_value(lined):
+    cache, _ = lined
+    with pytest.raises(catalog.CatalogError, match="is a line"):
+        catalog.resolve_cache([str(cache)], "lines", var="line_a")
+
+
+def test_a_dataset_with_only_lines_lists_nothing(cache):
+    path = write_entry(cache, "only_lines", key("o"), "ds", "zarr",
+                       NEW, "2026-02-01T00:00:00")
+    write_zarr(with_lines(FILES[0])[["line_a"]], path, mode="w", consolidated=True)
+    found = catalog.resolve_cache([str(cache)], "only_lines")
+    assert found["kind"] is None
+    assert found["outputs"][0]["kind"] is None
+
+
+def test_gps_tracks_and_other_units_are_not_lines():
+    ds = fixtures.synthetic(n_pings=6, n_samples=10, gridded=True, gps=True)
+    ds["water_level"] = ("ping_time", np.zeros(6))
+    ds["speed"] = ("ping_time", np.ones(6))
+    ds["speed"].attrs["units"] = "m/s"
+    ds["bottom"] = ("ping_time", np.full(6, 30.0))
+    ds["bottom"].attrs["units"] = "meters"
+    assert [item["name"] for item in describe.line_variables(ds)] == ["bottom"]
+
+
+def test_flags_and_counts_are_not_lines():
+    ds = fixtures.synthetic(n_pings=6, n_samples=10, gridded=True)
+    ds["in_dive"] = ("ping_time", np.ones(6, dtype=bool))
+    ds["ping_count"] = ("ping_time", np.arange(6))
+    ds["bottom"] = ("ping_time", np.full(6, 30.0, dtype="float32"))
+    assert [item["name"] for item in describe.line_variables(ds)] == ["bottom"]
+    assert not describe.is_line(ds, "in_dive")
+    assert not describe.is_line(ds, "ping_count")
+
+
+def test_line_data_is_json_ready():
+    ds = with_lines(FILES[0])
+    found = describe.line_data(ds, "line_a")
+    assert found["name"] == "line_a"
+    assert found["verticalReference"] == "depth"
+    assert len(found["pingTime"]) == PINGS
+    assert found["pingTime"][0] == ns("2016-07-25T20:58:00")
+    assert found["value"][3] is None
+    assert found["value"][0] == 10.0
+    json.dumps(found, allow_nan=False)
+    with pytest.raises(LookupError):
+        describe.line_data(ds, "nothing")
+    with pytest.raises(describe.geometry.GeometryError):
+        describe.line_data(ds, "Sv")
+
+
+def test_describe_names_the_bin_label(tmp_path):
+    binned = file_mvbs(FILES[0])
+    binned.attrs["processing_function"] = "commongrid.compute_MVBS"
+    path = tmp_path / "mvbs.zarr"
+    write_zarr(binned, path, consolidated=True)
+    assert describe.describe(str(path))["binLabel"] == "start"
+
+    plain = tmp_path / "plain.zarr"
+    write_zarr(file_mvbs(FILES[0]), plain, consolidated=True)
+    assert describe.describe(str(plain))["binLabel"] == "centre"
+
+    sv = tmp_path / "sv.zarr"
+    write_zarr(fixtures.synthetic(n_pings=6, gps=False), sv, consolidated=True)
+    assert describe.describe(str(sv))["binLabel"] == "centre"
+
+
+def test_a_gridded_label_grid_is_start_labelled(tmp_path):
+    """The ML gridding regrids MVBS cells and writes no processing_function."""
+    ds = fixtures.synthetic(n_pings=6, n_samples=10, gridded=True, gps=False)
+    labels = ds["Sv"].isel(channel=0, drop=True) * 0 + 3.0
+    labels.attrs["source_variable"] = "hdbscan_pass1_ml_data_clean"
+    path = tmp_path / "gridded.zarr"
+    write_zarr(labels.to_dataset(name="_da"), path, consolidated=True)
+    assert describe.describe(str(path))["binLabel"] == "start"
+    assert describe.bin_label(labelled(FILES[0]), GRID) == "start"
+    assert describe.bin_label(labelled(FILES[0]), "Sv") == "centre"
+
+
+def test_the_line_route_over_http(served, lined):
+    base, cache = served
+    query = urlencode({"cache": str(cache), "step": "lines"})
+    mount = json.loads(fetch(f"{base}/api/resolve?{query}")[1])["instances"][0]["mount"]
+    status, body = fetch(f"{base}/api/line/{mount}/line_a")
+    assert status == 200
+    found = json.loads(body)
+    assert found["name"] == "line_a"
+    assert found["units"] == "m"
+    assert len(found["pingTime"]) == PINGS
+    assert found["value"].count(None) == 1
+    assert fetch(f"{base}/api/line/{mount}/nothing")[0] == 404
+    assert fetch(f"{base}/api/line/{mount}/Sv")[0] == 400
+    status, body = fetch(f"{base}/api/line/0123456789abcdef/line_a")
+    assert status == 410
+    assert json.loads(body)["error"] == serve.GONE
 
 
 def records_of(cache, step, tier="root0", payload=NEW):

@@ -207,7 +207,10 @@ function mountRecipe(server: string, host: ProviderHost): HTMLElement {
     try {
       note.textContent = `resolving ${query.step}...`;
       const resolution = await fetchJson<Resolution>(resolveUrl(server, query));
-      const offered = resolution.status === 'found' ? choices(resolution) : [];
+      const offered =
+        resolution.status === 'found'
+          ? choices(resolution).filter((choice) => choice.kind !== 'line')
+          : [];
       if (!offered.length) {
         note.textContent = describeMiss(resolution);
         return;
