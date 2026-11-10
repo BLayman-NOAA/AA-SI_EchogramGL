@@ -3,8 +3,9 @@
  *
  * One row per layer: visibility, the source it reads where there is more than
  * one, channel, an optional second channel to difference against, color mode,
- * blend, opacity, and the buttons that move it in the stack. Row order is draw
- * order, so what the list looks like is what the picture is made of.
+ * blend, opacity, and the buttons that move it in the stack. The rows run from
+ * the top of the stack down, so the bottom row draws first and a row above
+ * another draws over it, as the picture is made of them.
  *
  * Two kinds of change, and only one of them redraws. Editing a value tells the
  * view and leaves the rows alone; adding, removing or moving a layer rebuilds
@@ -61,7 +62,7 @@ export function createLayerControls(
   let sources: SourceOption[] = [
     { id: 'main', label: 'main', channels: [{ index: 0, label: 'channel 0' }] },
   ];
-  const smooth = perFrame(onChange);
+  const smooth = perFrame(onChange, list);
 
   /** A value changed. The rows already show it, so only the view needs telling. */
   const edited = () => smooth();
@@ -96,23 +97,25 @@ export function createLayerControls(
 
   function render() {
     list.replaceChildren(
-      ...layers.map((layer, index) =>
-        row(layer, sources, edited, restructured, {
-          remove: () => {
-            layers = layers.filter((_, i) => i !== index);
-            restructured();
-          },
-          move: (by: number) => {
-            const to = index + by;
-            if (to < 0 || to >= layers.length) return;
-            const next = [...layers];
-            const [moved] = next.splice(index, 1);
-            next.splice(to, 0, moved);
-            layers = next;
-            restructured();
-          },
-        }),
-      ),
+      ...layers
+        .map((layer, index) =>
+          row(layer, sources, edited, restructured, {
+            remove: () => {
+              layers = layers.filter((_, i) => i !== index);
+              restructured();
+            },
+            move: (by: number) => {
+              const to = index - by;
+              if (to < 0 || to >= layers.length) return;
+              const next = [...layers];
+              const [moved] = next.splice(index, 1);
+              next.splice(to, 0, moved);
+              layers = next;
+              restructured();
+            },
+          }),
+        )
+        .reverse(),
     );
   }
 
@@ -134,6 +137,7 @@ export function createLayerControls(
 
 interface RowActions {
   remove(): void;
+  /** Move the row this many rows down the list, or up for a negative count. */
   move(by: number): void;
 }
 

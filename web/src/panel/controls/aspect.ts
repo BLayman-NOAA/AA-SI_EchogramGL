@@ -7,6 +7,7 @@
  */
 
 import type { ViewInfo } from '../../app/EchogramView';
+import { perFrame } from '../../app/schedule';
 import type { AspectMode } from '../../app/viewport';
 
 /**
@@ -62,20 +63,21 @@ export function createAspectControls(
   // Whether the factor on the slider is the user's, or just the shape the view
   // reported back the last time it was asked.
   let touched = false;
+  // A drag fires input far faster than a frame. Redrawing per event would
+  // queue work the next event has already made stale.
+  const smooth = perFrame(onChange, elements.slider);
 
   elements.mode.addEventListener('change', onChange);
   elements.slider.addEventListener('input', () => {
     touched = true;
     elements.readout.textContent = format(toExaggeration(elements.slider));
-    // A drag fires input far faster than a frame. Redrawing per event would
-    // queue work the next event has already made stale.
-    perFrame(onChange);
+    smooth();
   });
 
   return {
     update(info: ViewInfo) {
       elements.mode.value = info.aspect;
-      if (window.document.activeElement !== elements.slider) {
+      if (elements.slider.ownerDocument.activeElement !== elements.slider) {
         elements.slider.value = String(toPosition(info.exaggeration));
       }
       elements.readout.textContent = format(info.exaggeration);
@@ -130,17 +132,6 @@ export function toPosition(exaggeration: number): number {
   const fraction = (Math.log10(exaggeration) - low) / (high - low);
   return Math.round(Math.min(Math.max(fraction, 0), 1) * STEPS);
 }
-
-/** Run at most once per frame, dropping anything raised in between. */
-function perFrame(run: () => void) {
-  if (pending) return;
-  pending = requestAnimationFrame(() => {
-    pending = 0;
-    run();
-  });
-}
-
-let pending = 0;
 
 function format(value: number): string {
   if (value >= 100) return value.toFixed(0);

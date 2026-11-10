@@ -100,7 +100,7 @@ export class EchogramPanel {
   private result: HTMLElement;
 
   constructor(options: EchogramPanelOptions) {
-    injectStyles();
+    injectStyles(options.container.ownerDocument);
     this.onError = options.onError;
     this.onViewChange = options.onViewChange;
     this.onLayersChange = options.onLayersChange;

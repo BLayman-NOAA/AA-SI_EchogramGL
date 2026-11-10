@@ -8,34 +8,32 @@ would fetch the whole file.
 
 So the server presents the variable the viewer draws under a chunking of its
 own: one channel, 2048 pings and 1024 samples, float32, compressed with zstd.
-A source chunk too large to read for each tile is decoded once and held in a
-memory budget shared by every mount; anything smaller is read a slab at a
-time.
+The source chunks a tile lies in are decoded once and held in a memory budget
+shared by every mount, so the tile's other channels, which the same chunks
+hold, are not read from storage again.
 
 The fix that belongs upstream is to write checkpoints in reasonable chunks.
 This makes the viewer usable on the caches that exist.
 """
 
+import itertools
 import json
 import os
 import threading
 from collections import OrderedDict
+from functools import partial
 
 import numpy as np
 
 from . import describe
 
-LOAD_THRESHOLD = 32 * 2**20
-"""Source chunks larger than this are decoded once and held, rather than
-decoded again for every tile that touches them."""
-
 MEMORY_ENV = "AA_ECHOGRAM_SERVER_MEMORY"
 DEFAULT_MEMORY = 2 * 2**30
-"""Bytes of decoded variables held across every mount."""
+"""Bytes of decoded source chunks held across every mount."""
 
 
 class Loaded:
-    """Decoded variables, least recently used first, within a byte budget."""
+    """Decoded arrays, least recently used first, within a byte budget."""
 
     def __init__(self, budget=None):
         self.budget = budget or int(os.environ.get(MEMORY_ENV, DEFAULT_MEMORY))
@@ -96,8 +94,7 @@ class TileSource:
         self.dims = list(values.dims)
         self.shape = [int(n) for n in values.shape]
         self.chunks = describe.tile_chunks(self.ds, self.var)
-        stored = describe.stored_chunks(values)
-        self.whole = int(np.prod(stored)) * values.dtype.itemsize > LOAD_THRESHOLD
+        self.stored = describe.stored_chunks(values)
 
     def metadata(self):
         """The zarr v2 array metadata the client opens."""
@@ -145,15 +142,50 @@ class TileSource:
             min(s + c, n) for s, c, n in zip(start, self.chunks, self.shape, strict=True)
         ]
         region = tuple(slice(s, e) for s, e in zip(start, stop, strict=True))
-        if self.whole:
-            values = LOADED.get(self.url, self._load)[region]
-        else:
-            selection = dict(zip(self.dims, region, strict=True))
-            values = np.asarray(self.ds[self.var].isel(selection).values, dtype="<f4")
         block = np.full(self.chunks, np.nan, dtype="<f4")
-        block[tuple(slice(0, e - s) for s, e in zip(start, stop, strict=True))] = values
+        block[tuple(slice(0, e - s) for s, e in zip(start, stop, strict=True))] = (
+            self._values(region)
+        )
         return numcodecs.Zstd(level=1).encode(np.ascontiguousarray(block))
 
-    def _load(self):
-        return np.asarray(self.ds[self.var].values, dtype="<f4")
+    def _values(self, region):
+        """A region's values, pieced together from the source chunks under it.
 
+        Each source chunk is read whole, which is what storage hands over
+        whatever part is asked for, and held. A source chunk holds every
+        channel, so the tiles of the other channels over the same pings are
+        cut from chunks already held.
+        """
+        values = np.empty([r.stop - r.start for r in region], dtype="<f4")
+        spans = [
+            range(r.start // c, -(-r.stop // c))
+            for r, c in zip(region, self.stored, strict=True)
+        ]
+        for index in itertools.product(*spans):
+            bounds = [
+                (i * c, min((i + 1) * c, n))
+                for i, c, n in zip(index, self.stored, self.shape, strict=True)
+            ]
+            held = LOADED.get((self.url, self.var, index), partial(self._read, bounds))
+            cut = [
+                (max(r.start, low), min(r.stop, high))
+                for r, (low, high) in zip(region, bounds, strict=True)
+            ]
+            into = tuple(
+                slice(a - r.start, b - r.start)
+                for (a, b), r in zip(cut, region, strict=True)
+            )
+            out_of = tuple(
+                slice(a - low, b - low)
+                for (a, b), (low, _) in zip(cut, bounds, strict=True)
+            )
+            values[into] = held[out_of]
+        return values
+
+    def _read(self, bounds):
+        """One source chunk, decoded."""
+        selection = {
+            dim: slice(low, high)
+            for dim, (low, high) in zip(self.dims, bounds, strict=True)
+        }
+        return np.asarray(self.ds[self.var].isel(selection).values, dtype="<f4")

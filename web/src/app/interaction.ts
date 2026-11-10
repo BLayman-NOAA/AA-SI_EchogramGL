@@ -9,6 +9,7 @@
  * both axes without this having to remember that it should.
  */
 
+import { windowOf } from './schedule';
 import type { Viewport } from './viewport';
 
 export interface InteractionOptions {
@@ -33,7 +34,7 @@ export function attachInteraction(options: InteractionOptions): () => void {
   let dragging: number | undefined;
   let last = { x: 0, y: 0 };
 
-  const ratio = () => globalThis.devicePixelRatio || 1;
+  const ratio = () => windowOf(element).devicePixelRatio || 1;
 
   const down = (event: PointerEvent) => {
     if (event.button !== 0 || !options.viewport()) return;

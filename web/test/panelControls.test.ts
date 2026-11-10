@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { EchogramViewOptions, Probe } from '../src/app/EchogramView';
 import { EchogramPanel } from '../src/panel/EchogramPanel';
+import { createLayerControls } from '../src/panel/controls/layers';
 
 /**
  * Enough of the DOM for the panel to build its controls: the node test
@@ -22,6 +23,8 @@ class FakeElement {
   disabled = false;
   hidden = false;
   open = false;
+  /** Set where a test cares which window the element is shown in. */
+  ownerDocument?: { defaultView: unknown };
   style: Record<string, string> = {};
   dataset: Record<string, string> = {};
   classList = {
@@ -222,5 +225,77 @@ describe('a panel whose view cannot describe itself', () => {
     });
     const readout = all(container).find((element) => element.className === 'egl-readout')!;
     expect(readout.textContent).toContain('dive_fit  10.0 m');
+  });
+});
+
+describe('the layer rows', () => {
+  beforeEach(() => {
+    vi.stubGlobal('window', { document: fakeDocument() });
+    vi.stubGlobal('Option', function Option(label: string, value: string) {
+      const option = new FakeElement('option');
+      option.textContent = label;
+      option.value = value;
+      return option;
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** Each row's channel and its up button, top row first. */
+  function rows(list: FakeElement) {
+    return (list.children as FakeElement[]).map((row) => {
+      const [, , channel] = row.children as FakeElement[];
+      const buttons = row.children[row.children.length - 1] as FakeElement;
+      return { channel: channel.value, up: buttons.children[0] as FakeElement };
+    });
+  }
+
+  it('list the layer drawn on top first, as the bottom row draws first', () => {
+    const list = new FakeElement('div');
+    const controls = createLayerControls(
+      list as unknown as HTMLElement,
+      new FakeElement('button') as unknown as HTMLButtonElement,
+      () => undefined,
+    );
+    controls.set([
+      { id: 'under', channel: 0 },
+      { id: 'over', channel: 1 },
+    ]);
+    expect(rows(list).map((row) => row.channel)).toEqual(['1', '0']);
+
+    rows(list)[1].up.dispatch('click');
+    expect(controls.read().map((layer) => layer.id)).toEqual(['over', 'under']);
+    expect(rows(list).map((row) => row.channel)).toEqual(['0', '1']);
+  });
+
+  it('hand an edit over on a frame of the window showing them', () => {
+    // The rows are in a window the host opened. The window the script is in
+    // gets no frames while that one covers it, so its callbacks never run.
+    const frames: (() => void)[] = [];
+    const own = vi.fn(() => 1);
+    vi.stubGlobal('requestAnimationFrame', own);
+    const list = new FakeElement('div');
+    list.ownerDocument = {
+      defaultView: { requestAnimationFrame: (run: () => void) => frames.push(run) },
+    };
+    const changed = vi.fn();
+    const controls = createLayerControls(
+      list as unknown as HTMLElement,
+      new FakeElement('button') as unknown as HTMLButtonElement,
+      changed,
+    );
+    controls.set([{ id: 'only', channel: 0 }]);
+
+    const [visible] = (list.children[0] as FakeElement).children as FakeElement[];
+    visible.checked = false;
+    visible.dispatch('change');
+    expect(own).not.toHaveBeenCalled();
+    expect(changed).not.toHaveBeenCalled();
+
+    frames.shift()!();
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(controls.read()[0].visible).toBe(false);
   });
 });

@@ -57,7 +57,7 @@ export function createBoundsControls(
     update(info: ViewInfo) {
       // While the user is mid edit, overwriting the box they are typing in
       // would be worse than leaving it stale.
-      const active = window.document.activeElement;
+      const active = elements.xMin.ownerDocument.activeElement;
       const boxes: [HTMLInputElement, number][] = [
         [elements.xMin, info.x[0]],
         [elements.xMax, info.x[1]],

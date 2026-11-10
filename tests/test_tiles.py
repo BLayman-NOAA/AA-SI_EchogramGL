@@ -40,19 +40,48 @@ def test_the_variable_is_served_one_channel_a_tile(stored):
     ]
 
 
-@pytest.mark.parametrize("whole", [False, True])
-def test_a_chunk_holds_the_values_it_names(stored, monkeypatch, whole):
+def test_a_chunk_holds_the_values_it_names(stored, monkeypatch):
     ds, path = stored
-    monkeypatch.setattr(tiles, "LOAD_THRESHOLD", 0 if whole else 2**40)
     monkeypatch.setattr(tiles, "LOADED", tiles.Loaded())
     source = tiles.TileSource(path)
-    assert source.whole == whole
     found = chunk(source, "Sv/2.1.1")
     expected = ds["Sv"].values[2, 2048:2500, 1024:1300].astype("<f4")
     assert np.array_equal(found[0, :452, :276], expected, equal_nan=True)
     # The edge is padded to the full chunk, as zarr v2 stores it.
     assert np.isnan(found[0, 452:, :]).all()
     assert np.isnan(found[0, :, 276:]).all()
+
+
+def test_a_source_chunk_is_read_once_for_every_tile_over_it(tmp_path, monkeypatch):
+    """Sv as a combined step checkpoints it: every channel in chunks of pings."""
+    ds = fixtures.synthetic(n_channels=3, n_pings=2500, n_samples=1300, gps=False)
+    ds["Sv"].encoding = {"chunks": (3, 900, 1300)}
+    path = str(tmp_path / "sv.zarr")
+    write_zarr(ds, path, consolidated=True)
+    monkeypatch.setattr(tiles, "LOADED", tiles.Loaded())
+    source = tiles.TileSource(path)
+    reads = []
+    read = source._read
+
+    def counted(bounds):
+        reads.append(bounds)
+        return read(bounds)
+
+    monkeypatch.setattr(source, "_read", counted)
+
+    # The first tile of pings ends inside the third source chunk.
+    found = chunk(source, "Sv/0.0.0")
+    expected = ds["Sv"].values[0, :2048, :1024].astype("<f4")
+    assert np.array_equal(found[0], expected, equal_nan=True)
+    assert [bounds[1] for bounds in reads] == [(0, 900), (900, 1800), (1800, 2500)]
+
+    # Another channel, and the tiles beside it, lie in the chunks already held.
+    for key in ["Sv/1.0.0", "Sv/2.1.1", "Sv/0.1.0"]:
+        chunk(source, key)
+    assert len(reads) == 3
+    found = chunk(source, "Sv/1.1.0")
+    expected = ds["Sv"].values[1, 2048:2500, :1024].astype("<f4")
+    assert np.array_equal(found[0, :452], expected, equal_nan=True)
 
 
 def test_keys_outside_the_variable_are_absent(stored):
@@ -64,7 +93,7 @@ def test_keys_outside_the_variable_are_absent(stored):
     assert json.loads(source.read(".zgroup")) == {"zarr_format": 2}
 
 
-def test_a_loaded_variable_is_held_once_within_the_budget():
+def test_a_loaded_array_is_held_once_within_the_budget():
     held = tiles.Loaded(budget=100)
     loads = []
 

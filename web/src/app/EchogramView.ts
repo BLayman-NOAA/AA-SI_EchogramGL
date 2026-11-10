@@ -91,7 +91,7 @@ import {
   layerSpec,
   resolveLayers,
 } from './layers';
-import { perFrame } from './schedule';
+import { perFrame, windowOf } from './schedule';
 import {
   type SourceSetting,
   type ViewSettings,
@@ -415,6 +415,12 @@ function union(extents: Extent[]): Extent {
 export class EchogramView {
   readonly canvas: HTMLCanvasElement;
 
+  /**
+   * The window the container was in when the view was made, whose frames,
+   * timers and pixel ratio the view goes by. A host that moves the container
+   * to another window makes a new view there.
+   */
+  private frames: Window & typeof globalThis;
   private context: GpuContext;
   private surface: GPUCanvasContext;
   private background: GPUColorDict;
@@ -478,7 +484,7 @@ export class EchogramView {
    * until the motion settles.
    */
   private motion = { at: 0, centre: 0, velocity: 0, moving: false };
-  private settleTimer?: ReturnType<typeof setTimeout>;
+  private settleTimer?: number;
 
   private passes: LayerPass[] = [];
   private slots = 0;
@@ -514,14 +520,15 @@ export class EchogramView {
     this.onError = options.onError;
     this.onViewChange = options.onViewChange;
     this.onHover = options.onHover;
-    this.hover = perFrame(() => this.reportHover());
+    this.frames = windowOf(options.container);
     this.unhover = () => undefined;
 
-    this.canvas = document.createElement('canvas');
+    this.canvas = options.container.ownerDocument.createElement('canvas');
     this.canvas.style.display = 'block';
     this.canvas.style.width = '100%';
     this.canvas.style.height = '100%';
     options.container.appendChild(this.canvas);
+    this.hover = perFrame(() => this.reportHover(), this.canvas);
 
     const surface = this.canvas.getContext('webgpu');
     if (!surface) throw new Error('canvas.getContext("webgpu") returned null');
@@ -533,7 +540,7 @@ export class EchogramView {
     this.decode = createDecodePool(options.decodeWorkers, options.spawnWorker);
     this.host = this.makeHost();
 
-    this.observer = new ResizeObserver(() => this.resize());
+    this.observer = new this.frames.ResizeObserver(() => this.resize());
     this.observer.observe(options.container);
     this.unwatchDevice = this.context.onDeviceLost((error) => {
       if (error) {
@@ -1581,8 +1588,8 @@ export class EchogramView {
     this.detach();
     this.unhover();
     this.texels?.destroy();
-    if (this.settleTimer) clearTimeout(this.settleTimer);
-    if (this.frameHandle) cancelAnimationFrame(this.frameHandle);
+    if (this.settleTimer) this.frames.clearTimeout(this.settleTimer);
+    if (this.frameHandle) this.frames.cancelAnimationFrame(this.frameHandle);
     this.frameHandle = 0;
     this.decode?.destroy();
     this.uploader.clear();
@@ -1826,8 +1833,8 @@ export class EchogramView {
     this.motion.at = now;
     this.motion.centre = centre;
     this.motion.moving = true;
-    if (this.settleTimer) clearTimeout(this.settleTimer);
-    this.settleTimer = setTimeout(() => this.settled(), SETTLE_MS);
+    if (this.settleTimer) this.frames.clearTimeout(this.settleTimer);
+    this.settleTimer = this.frames.setTimeout(() => this.settled(), SETTLE_MS);
   }
 
   /** The view stopped. Ask for the target level it has come to rest on. */
@@ -1889,7 +1896,7 @@ export class EchogramView {
    */
   private scheduleFrame() {
     if (this.frameHandle || this.destroyed) return;
-    this.frameHandle = requestAnimationFrame(() => {
+    this.frameHandle = this.frames.requestAnimationFrame(() => {
       this.frameHandle = 0;
       if (this.destroyed) return;
       if (this.uploader.drain()) {
@@ -1993,7 +2000,7 @@ export class EchogramView {
   }
 
   private resize() {
-    const ratio = globalThis.devicePixelRatio || 1;
+    const ratio = this.frames.devicePixelRatio || 1;
     const width = Math.max(1, Math.round(this.canvas.clientWidth * ratio));
     const height = Math.max(1, Math.round(this.canvas.clientHeight * ratio));
     if (this.canvas.width === width && this.canvas.height === height) return;
