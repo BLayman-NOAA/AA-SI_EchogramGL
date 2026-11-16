@@ -252,7 +252,7 @@ describe('the layer rows', () => {
     });
   }
 
-  it('list the layer drawn on top first, as the bottom row draws first', () => {
+  it('list the layers in draw order, so the bottom row draws on top', () => {
     const list = new FakeElement('div');
     const controls = createLayerControls(
       list as unknown as HTMLElement,
@@ -263,11 +263,11 @@ describe('the layer rows', () => {
       { id: 'under', channel: 0 },
       { id: 'over', channel: 1 },
     ]);
-    expect(rows(list).map((row) => row.channel)).toEqual(['1', '0']);
+    expect(rows(list).map((row) => row.channel)).toEqual(['0', '1']);
 
     rows(list)[1].up.dispatch('click');
     expect(controls.read().map((layer) => layer.id)).toEqual(['over', 'under']);
-    expect(rows(list).map((row) => row.channel)).toEqual(['0', '1']);
+    expect(rows(list).map((row) => row.channel)).toEqual(['1', '0']);
   });
 
   it('hand an edit over on a frame of the window showing them', () => {
