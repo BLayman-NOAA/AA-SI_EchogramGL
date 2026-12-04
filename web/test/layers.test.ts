@@ -152,8 +152,9 @@ describe('difference layers', () => {
   });
 
   it('opens on limits symmetric about zero, not on the Sv limits', () => {
-    // A difference lives near zero and is signed. The Sv default of -80 to -20
-    // would put every pixel at one end of the colormap.
+    // A difference lives near zero and is signed. The limits passed in as the
+    // layer defaults, -80 to -20 here, would put every pixel at one end of the
+    // colormap, so only a value layer takes them.
     const [layer] = stack({ channel: 2, against: 4 });
     expect(layer.clim).toEqual([-12, 12]);
     expect(stack({ channel: 2 })[0].clim).toEqual([-80, -20]);

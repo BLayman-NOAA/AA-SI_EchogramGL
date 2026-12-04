@@ -61,7 +61,7 @@ export type Transform = 'value' | 'difference';
 export const DIFFERENCE_CLIM: [number, number] = [-12, 12];
 
 /** Limits a value layer opens on, which suit Sv and suit a difference badly. */
-export const VALUE_CLIM: [number, number] = [-80, -20];
+export const VALUE_CLIM: [number, number] = [-85, -45];
 
 /** What a new layer of either kind should start at. */
 export function defaultClim(against: number | undefined): [number, number] {
