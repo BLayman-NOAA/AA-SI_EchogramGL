@@ -11,14 +11,18 @@ import { perFrame } from '../../app/schedule';
 import type { AspectMode } from '../../app/viewport';
 
 /**
- * The ends of the travel. Roughly symmetric about one, so true scale sits near
- * the middle rather than off to one side, and deliberately narrower than the
- * range the viewport will accept: the slider is for finding a shape by eye, and
+ * The ends of the travel, before a long survey raises the top (see
+ * maxExaggeration). Roughly symmetric about one, so true scale sits near the
+ * middle rather than off to one side, and deliberately narrower than the range
+ * the viewport will accept: the slider is for finding a shape by eye, and
  * decades nobody uses only cost precision in the ones they do. A factor outside
- * this still displays, clamped to the nearest end.
+ * the travel still displays, clamped to the nearest end.
  */
 export const MIN_EXAGGERATION = 0.01;
 export const MAX_EXAGGERATION = 250;
+
+/** Travel kept above the factor that fits the whole data. */
+const FIT_HEADROOM = 2;
 
 /** Slider positions, fine enough that a drag reads as continuous. */
 const STEPS = 1000;
@@ -63,6 +67,8 @@ export function createAspectControls(
   // Whether the factor on the slider is the user's, or just the shape the view
   // reported back the last time it was asked.
   let touched = false;
+  // The factor at the top of the travel, which follows the data and the panel.
+  let max = MAX_EXAGGERATION;
   // A drag fires input far faster than a frame. Redrawing per event would
   // queue work the next event has already made stale.
   const smooth = perFrame(onChange, elements.slider);
@@ -70,15 +76,21 @@ export function createAspectControls(
   elements.mode.addEventListener('change', onChange);
   elements.slider.addEventListener('input', () => {
     touched = true;
-    elements.readout.textContent = format(toExaggeration(elements.slider));
+    elements.readout.textContent = format(toExaggeration(elements.slider, max));
     smooth();
   });
 
   return {
     update(info: ViewInfo) {
       elements.mode.value = info.aspect;
-      if (elements.slider.ownerDocument.activeElement !== elements.slider) {
-        elements.slider.value = String(toPosition(info.exaggeration));
+      const top = maxExaggeration(info);
+      // A position only means a factor against its top end, so a new top moves
+      // even a slider in use. The tolerance is for rounding: a pan or a zoom
+      // recomputes the same top.
+      const rescaled = Math.abs(top / max - 1) > 1e-6;
+      if (rescaled) max = top;
+      if (rescaled || elements.slider.ownerDocument.activeElement !== elements.slider) {
+        elements.slider.value = String(toPosition(info.exaggeration, max));
       }
       elements.readout.textContent = format(info.exaggeration);
       // Free means the two axes move independently, so there is no factor to
@@ -102,33 +114,53 @@ export function createAspectControls(
       touched = false;
       return {
         mode,
-        exaggeration: chosen ? toExaggeration(elements.slider) : undefined,
+        exaggeration: chosen ? toExaggeration(elements.slider, max) : undefined,
       };
     },
     set(mode: AspectMode, exaggeration: number) {
       elements.mode.value = mode;
-      elements.slider.value = String(toPosition(exaggeration));
+      elements.slider.value = String(toPosition(exaggeration, max));
       elements.readout.textContent = format(exaggeration);
       touched = true;
     },
   };
 }
 
-export function toExaggeration(slider: HTMLInputElement): number {
-  return exaggerationAt(Number(slider.value) / STEPS);
+/**
+ * The factor at the top of the slider for the data in view.
+ *
+ * A view opens at the factor that fits the data to the panel, and for a whole
+ * cruise that runs to thousands. The top reaches past it, so the slider can
+ * always return to the view it opened on.
+ */
+export function maxExaggeration(
+  info: Pick<ViewInfo, 'x' | 'y' | 'exaggeration' | 'bounds'>,
+): number {
+  const across = span(info.bounds.x) / span(info.x);
+  const down = span(info.bounds.y) / span(info.y);
+  const top = ((info.exaggeration * across) / down) * FIT_HEADROOM;
+  return Number.isFinite(top) ? Math.max(MAX_EXAGGERATION, top) : MAX_EXAGGERATION;
+}
+
+function span(range: readonly [number, number]): number {
+  return Math.abs(range[1] - range[0]);
+}
+
+export function toExaggeration(slider: HTMLInputElement, max = MAX_EXAGGERATION): number {
+  return exaggerationAt(Number(slider.value) / STEPS, max);
 }
 
 /** Position 0 to 1 along the slider to a factor. */
-export function exaggerationAt(fraction: number): number {
+export function exaggerationAt(fraction: number, max = MAX_EXAGGERATION): number {
   const low = Math.log10(MIN_EXAGGERATION);
-  const high = Math.log10(MAX_EXAGGERATION);
+  const high = Math.log10(max);
   return 10 ** (low + fraction * (high - low));
 }
 
 /** A factor back to a slider position, clamped to the ends. */
-export function toPosition(exaggeration: number): number {
+export function toPosition(exaggeration: number, max = MAX_EXAGGERATION): number {
   const low = Math.log10(MIN_EXAGGERATION);
-  const high = Math.log10(MAX_EXAGGERATION);
+  const high = Math.log10(max);
   const fraction = (Math.log10(exaggeration) - low) / (high - low);
   return Math.round(Math.min(Math.max(fraction, 0), 1) * STEPS);
 }

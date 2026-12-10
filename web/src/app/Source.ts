@@ -400,11 +400,15 @@ export class PyramidSource implements ViewSource {
   /** Loaded levels by index. The target and the pinned coarsest at least. */
   private states = new Map<number, LevelState>();
   /**
-   * Levels the footprint named the last time the view was at rest.
+   * Levels the footprint named the last time the view was at rest, and any
+   * named since.
    *
-   * What keeps a level loaded once its tiles are gone. Taken at rest rather
-   * than on every refresh because a drag names only the coarse fill, and a
-   * level let go for that would be loaded again the moment the drag ends.
+   * What keeps a level loaded once its tiles are gone. Started over only at
+   * rest because a drag names only the coarse fill, and a level let go for
+   * that would be loaded again the moment the drag ends. Added to while moving
+   * because a level named and not kept is let go as soon as it loads. Two of
+   * those reload each other from memory in turn, with no pause between, and
+   * the page freezes.
    */
   private wantedLevels = new Set<number>();
   /**
@@ -1054,7 +1058,8 @@ export class PyramidSource implements ViewSource {
       }
       for (const channel of channels) wants.push({ ...tile, channel });
     }
-    if (!motion.moving) this.wantedLevels = new Set(tiles.map((tile) => tile.level));
+    if (!motion.moving) this.wantedLevels.clear();
+    for (const tile of tiles) this.wantedLevels.add(tile.level);
     for (const level of missing) this.loadWanted(level);
 
     const coarsest = this.states.get(this.coarsest);

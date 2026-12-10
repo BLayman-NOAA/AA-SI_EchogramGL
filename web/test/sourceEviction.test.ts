@@ -344,3 +344,41 @@ describe('geometry across a level change', () => {
     expect(after.map(([plane]) => plane).sort()).toEqual([1, 1, 2, 2]);
   });
 });
+
+describe('levels loaded while the view moves', () => {
+  it('keeps each coarse level it loads, rather than letting one go for the next', async () => {
+    const levels = [Array.from({ length: 64 }, (_, i) => i)];
+    while (levels.length < 5) levels.push(coarsened(levels[levels.length - 1]));
+    const { source, held } = await pyramid(levels);
+    // Down to the target and the pinned coarsest, as a zoom out finds it.
+    source.prune();
+    expect(source.levelsHeld).toBe(2);
+
+    // Level 2 arrives after level 1 the first time. Reloads come from memory.
+    const read = source.store.level.bind(source.store);
+    let late = true;
+    source.store.level = async (index) => {
+      if (index === 2 && late) {
+        late = false;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      return read(index);
+    };
+
+    held.motion = { velocity: 0, moving: true };
+    let loads = 0;
+    held.levelLoaded = () => {
+      loads += 1;
+      // A view reloading its levels forever never reaches a timeout.
+      if (loads > 50) held.destroyed = true;
+      source.refresh([], [0]);
+      source.prune();
+    };
+    source.refresh([], [0]);
+    source.prune();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(loads).toBe(2);
+    expect(source.levelsHeld).toBe(4);
+  });
+});
